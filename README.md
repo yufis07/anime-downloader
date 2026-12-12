@@ -35,6 +35,10 @@ downloads the episodes you pick, several at a time, as `.mp4` files.
 - **Show page.** Opening a show gives a banner header with the cover, romaji and English title, score, year,
   studio, genres and a collapsible synopsis (from AniList, works for both sites). The search bar steps aside so the
   episode list has the whole window.
+- **Verified downloads.** Each finished file is compared with what the source announced: total length (the sum of
+  the playlist's pieces), video and audio streams, picture size for the chosen quality and, in *Full* mode, a decode of
+  every frame. A file that fails is set aside as `... (unverified)` and never reaches your library. `cli verify`
+  checks any file. Needs ffmpeg.
 - **Auto-transfer to your library.** Set *Move finished episodes to* in Settings (or `--transfer-to` on the
   command line). Finished episodes go into the show's folder there (and its `Season N` folder) and take the
   naming of the files already in it, e.g. `Show - S02E03 [480p].mp4`; a new show gets a folder named like the rest.
@@ -180,6 +184,7 @@ Settings and the browser profile live in `%APPDATA%\AnimePaheDL`.
 | `animepahe_dl/updates.py` | Update check against the rolling `latest` release (compares build commits) |
 | `animepahe_dl/discover.py` | Trending / this season / top rated lists for the Discover home (AniList, cached) |
 | `animepahe_dl/details.py` | Synopsis, genres, score and banner for the show page (AniList) |
+| `animepahe_dl/verify.py` | Checks a finished file against what the source announced (length, streams, picture, decode) |
 | `animepahe_dl/transfer.py` | Reads your library folder and places / names finished episodes like the files already there |
 | `animepahe_dl/batch.py` | Batch import: name lists, folder scan, show matching, "smaller copy" source choice |
 | `animepahe_dl/library.py` | Watchlist and download history (`library.json`) |

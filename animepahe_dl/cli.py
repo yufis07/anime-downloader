@@ -22,11 +22,36 @@ from .batch import (
     numbering_note, parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
 )
 from .details import DetailsClient
+from .verify import VERIFY_MODES, parse_listed_duration, verify_file
 from .config import Settings
 from .downloader import DownloadManager, Status
 from .http import CloudflareChallenge, HttpClient, HttpError
 from .mal import MalLookup
 from .utils import format_episode, format_speed, parse_episode_selection
+
+
+def _apply_verify(settings: Settings, args: argparse.Namespace) -> None:
+    if getattr(args, "verify", None):
+        settings.verify_mode = args.verify
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """Check video files: they must last as long as expected, have picture and sound, and (--full) decode cleanly."""
+    from .utils import find_ffmpeg
+
+    settings = Settings.load()
+    ffmpeg = find_ffmpeg(settings.ffmpeg_path)
+    if not ffmpeg:
+        print("ffmpeg was not found, so files cannot be checked (install it, or set its path in Settings).", file=sys.stderr)
+        return 2
+    expected = parse_listed_duration(args.duration) if args.duration else None
+    bad = 0
+    for name in args.files:
+        result = verify_file(Path(name), ffmpeg, "full" if args.full else "quick", expected_duration=expected,
+                             expected_height=args.height)
+        print(f"{'OK  ' if result.ok else 'FAIL'} {name}: {result.text()}")
+        bad += not result.ok
+    return 1 if bad else 0
 
 
 def _apply_transfer(settings: Settings, args: argparse.Namespace) -> None:
@@ -96,6 +121,7 @@ def cmd_download(args: argparse.Namespace) -> int:
     if args.japanese_names:
         settings.rename_japanese = True
     _apply_transfer(settings, args)
+    _apply_verify(settings, args)
     settings.normalize()
 
     heaven = _heaven(settings)
@@ -155,6 +181,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
     if args.parallel:
         settings.max_parallel_episodes = args.parallel
     _apply_transfer(settings, args)
+    _apply_verify(settings, args)
     settings.normalize()
     heaven = _heaven(settings)
     site = args.site
@@ -245,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     download.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
     download.add_argument("--japanese-names", action="store_true",
                           help="Rename the file and folder to the Japanese title (MyAnimeList) once downloaded")
+    download.add_argument("--verify", choices=VERIFY_MODES,
+                          help="Check each finished file (default quick: length, streams, size; full also decodes it)")
     download.add_argument("--transfer-to", metavar="LIBRARY",
                           help="Move finished episodes into this library folder, named like the files already there")
     download.add_argument("--copy", action="store_true", help="With --transfer-to: copy instead of move")
@@ -267,12 +296,21 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("-a", "--audio", choices=("jpn", "eng", "any"))
     batch.add_argument("-o", "--output", help="Download folder")
     batch.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
+    batch.add_argument("--verify", choices=VERIFY_MODES,
+                       help="Check each finished file (default quick: length, streams, size; full also decodes it)")
     batch.add_argument("--transfer-to", metavar="LIBRARY",
                        help="Move finished episodes into this library folder, named like the files already there")
     batch.add_argument("--copy", action="store_true", help="With --transfer-to: copy instead of move")
     batch.add_argument("--dry-run", action="store_true", help="Only show what would be downloaded")
     batch.add_argument("-y", "--yes", action="store_true", help="Do not ask for confirmation")
     batch.set_defaults(func=cmd_batch)
+
+    verify = sub.add_parser("verify", help="Check video files for missing pieces, wrong length or damage")
+    verify.add_argument("files", nargs="+")
+    verify.add_argument("--duration", help="Expected length, e.g. 24:00 or 00:23:40")
+    verify.add_argument("--height", type=int, help="Expected picture height in pixels (e.g. 720)")
+    verify.add_argument("--full", action="store_true", help="Also decode every frame (slow)")
+    verify.set_defaults(func=cmd_verify)
 
     args = parser.parse_args(argv)
     try:
