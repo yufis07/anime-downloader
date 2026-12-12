@@ -302,3 +302,21 @@ def test_cli_batch_from_a_folder(site, tmp_path, monkeypatch, capsys):
     assert cli.main([*common, "--yes"]) == 0
     assert sorted(p.name for p in out.rglob("*.ts")) == ["Test & Anime - Episode 01.ts", "Test & Anime - Episode 02.ts"]
     assert "Queued 2 episode(s)" in capsys.readouterr().out
+
+
+def test_cli_batch_does_not_download_the_wrong_season(site, tmp_path, monkeypatch, capsys):
+    from animepahe_dl import cli
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "mine"
+    for season in (1, 2):
+        folder = library / "Test Anime" / f"Season {season}"
+        folder.mkdir(parents=True)
+        (folder / f"Test Anime - S0{season}E01 [720p].mkv").write_bytes(b"x")
+    out = tmp_path / "small"
+    code = cli.main(["--base-url", site, "batch", "--folder", str(library), "-o", str(out), "--yes"])
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "Test Anime Season 2" in text and "season 1" in text and "you asked for season 2" in text
+    # only the first season is on the (fake) site, so only that one is queued
+    assert "Queued 1 episode(s)" in text and len(list(out.rglob("*.ts"))) == 1

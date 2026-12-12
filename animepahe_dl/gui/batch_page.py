@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from ..batch import (
     BatchItem, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
-    parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
+    numbering_note, parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
 )
 from ..config import SITE_LABELS, SITES
 from .theme import emphasize
@@ -250,7 +250,9 @@ class BatchPage(QWidget):
     def _count(self, provider, item: BatchItem) -> None:  # type: ignore[no-untyped-def]
         try:
             episodes = provider.episodes(item.match.session)
-            self.counts[id(item)] = len(select_episode_numbers(item, [e.number for e in episodes], self.mode))
+            numbers = [e.number for e in episodes]
+            self.counts[id(item)] = len(select_episode_numbers(item, numbers, self.mode))
+            item.note = numbering_note(item, numbers) if self.mode == "same" else ""
         except Exception as exc:  # noqa: BLE001
             item.note = f"Could not list episodes: {exc}"
             item.match = None

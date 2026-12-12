@@ -32,6 +32,52 @@ _DASH_NUMBER = re.compile(r"[\s._]-[\s._]*(\d{1,4}(?:\.\d)?)(?:v\d)?(?=[\s._\[\(
 _TRAILING_NUMBER = re.compile(r"[\s._](\d{1,4})(?:v\d)?$")
 
 
+_ROMAN = {"II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
+_SEASON_PATTERNS = (
+    re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", re.I),
+    re.compile(r"\bseason\s*(\d{1,2})\b", re.I),
+    re.compile(r"(?<![A-Za-z0-9])S(\d{1,2})(?=[\s._\-\]\)]|$|E\d)", re.I),
+)
+_TRAILING_ROMAN = re.compile(r"(?:^|\s)(II|III|IV|V|VI)\s*$")
+_TRAILING_DIGIT = re.compile(r"\s([2-9])\s*$")
+_SEASON_STRIP = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bseason\s*\d{1,2}\b|(?<![A-Za-z0-9])S\d{1,2}(?=[\s._\-\]\)]|$)", re.I)
+
+
+def season_of(text: str) -> int | None:
+    """The season a title or folder name asks for ("Show 2nd Season", "Show Season 2", "Show S02", "Show II",
+    "Show 2"); None when it names none (which means the first season)."""
+    text = _BRACKETS.sub(lambda m: m.group(0) if re.search(r"season|S\d", m.group(0), re.I) else " ", text or "")
+    text = re.sub(r"[._]+", " ", text)
+    for pattern in _SEASON_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            return int(match.group(1))
+    match = _TRAILING_ROMAN.search(text.strip())
+    if match:
+        return _ROMAN[match.group(1)]
+    match = _TRAILING_DIGIT.search(text.strip())
+    return int(match.group(1)) if match else None
+
+
+def strip_season(text: str) -> str:
+    """The title without its season marker, for comparing names."""
+    text = re.sub(r"[._]+", " ", text or "")
+    text = _SEASON_STRIP.sub(" ", text)
+    text = _TRAILING_ROMAN.sub(" ", text.strip())
+    text = _TRAILING_DIGIT.sub(" ", text.strip()) if season_of(text) else text
+    return re.sub(r"\s+", " ", text).strip(" -:")
+
+
+def season_queries(name: str, season: int | None) -> list[str]:
+    """Spellings of "<name> season N" the sites use, to search with when the season is 2 or more."""
+    base = strip_season(name)
+    if not season or season < 2:
+        return [name]
+    ordinal = {2: "2nd", 3: "3rd"}.get(season, f"{season}th")
+    return list(dict.fromkeys([name, f"{base} Season {season}", f"{base} {ordinal} Season", f"{base} {season}"]))
+
+
 def clean_show_name(text: str) -> str:
     """A folder or file stem without release tags: '[Group] Frieren (2023) [1080p]' -> 'Frieren'."""
     text = _BRACKETS.sub(" ", text)
@@ -60,6 +106,7 @@ class ParsedFile:
     show: str
     number: float | None
     resolution: int | None
+    season: int | None = None
 
 
 def parse_resolution(text: str) -> int | None:
@@ -82,7 +129,9 @@ def parse_episode_filename(filename: str) -> ParsedFile:
             cut = match.start()
             break
     show = clean_show_name(stem[:cut] if number is not None else stem)
-    return ParsedFile(show=show, number=number, resolution=resolution)
+    season = season_match = _SEASON_EP.search(plain)
+    season = int(season_match.group(1)) if season_match else season_of(stem[:cut] if number is not None else stem)
+    return ParsedFile(show=show, number=number, resolution=resolution, season=season)
 
 
 @dataclass
@@ -91,6 +140,12 @@ class LibraryShow:
     episodes: dict[float, ParsedFile] = field(default_factory=dict)
     bytes: int = 0
     folder: str = ""
+    season: int | None = None  # 2 or more for later seasons; None for the first season
+
+    @property
+    def search_name(self) -> str:
+        """The name to look up, with the season spelled out when it is not the first."""
+        return f"{self.name} Season {self.season}" if self.season and self.season > 1 else self.name
 
     @property
     def resolution(self) -> int | None:
@@ -101,15 +156,18 @@ class LibraryShow:
 
 def scan_library(root: Path | str) -> list[LibraryShow]:
     """Shows found under ``root``: every sub-folder that holds video files is one show (its name is the
-    folder name); video files directly in ``root`` are grouped by the show name in their file name."""
-    root = Path(root)
-    shows: dict[str, LibraryShow] = {}
+    folder name); video files directly in ``root`` are grouped by the show name in their file name.
 
-    def add(name: str, path: Path, parsed: ParsedFile, folder: str) -> None:
+    Seasons are kept apart: ``Show/Season 2/...``, a folder named ``Show S2``, or files named ``S02E03`` each
+    become their own entry, so episode numbers of different seasons never mix."""
+    root = Path(root)
+    shows: dict[tuple[str, int], LibraryShow] = {}
+
+    def add(name: str, season: int | None, path: Path, parsed: ParsedFile, folder: str) -> None:
         key = normalize_title(name)
         if not key:
             return
-        show = shows.setdefault(key, LibraryShow(name=name, folder=folder))
+        show = shows.setdefault((key, season or 1), LibraryShow(name=name, folder=folder, season=season))
         try:
             show.bytes += path.stat().st_size
         except OSError:
@@ -124,16 +182,21 @@ def scan_library(root: Path | str) -> list[LibraryShow]:
             continue
         if entry.is_dir():
             name = clean_show_name(entry.name) or entry.name
+            folder_season = season_of(entry.name)
             for path in sorted(entry.rglob("*")):
                 if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
                     parsed = parse_episode_filename(path.name)
                     if parsed.resolution is None:  # the folder name may carry the tag: "Show [1080p]"
                         parsed.resolution = parse_resolution(entry.name)
-                    add(name, path, parsed, str(entry))
+                    season = parsed.season
+                    for parent in path.relative_to(entry).parents:  # "Season 2" folders between the show and the file
+                        if season is None and parent.name:
+                            season = season_of(parent.name) or (1 if re.fullmatch(r"(?i)season\s*0*1|s0*1", parent.name) else None)
+                    add(name, season or folder_season, path, parsed, str(entry))
         elif entry.is_file() and entry.suffix.lower() in VIDEO_EXTENSIONS:
             parsed = parse_episode_filename(entry.name)
-            add(parsed.show or entry.stem, entry, parsed, str(root))
-    return sorted(shows.values(), key=lambda s: s.name.lower())
+            add(parsed.show or entry.stem, parsed.season, entry, parsed, str(root))
+    return sorted(shows.values(), key=lambda s: (s.name.lower(), s.season or 1))
 
 
 # ---------------------------------------------------------------------------- matching
@@ -141,21 +204,46 @@ def similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, normalize_title(a), normalize_title(b)).ratio()
 
 
-def find_match(name: str, results: Iterable[Anime], extra_names: Iterable[str] = ()) -> tuple[Anime | None, float]:
+def _season_score(wanted_names: list[str], wanted_season: int, anime: Anime) -> tuple[float, int]:
+    """(similarity of the titles without their season markers, scaled down when the season differs; the
+    season the title is for)."""
+    base = max(similarity(strip_season(n), strip_season(anime.title)) for n in wanted_names if n)
+    their = season_of(anime.title) or 1
+    return (base if their == wanted_season else base * 0.5), their
+
+
+def find_match(name: str, results: Iterable[Anime], extra_names: Iterable[str] = (),
+               season: int | None = None) -> tuple[Anime | None, float]:
     """Best search result for ``name`` (also compared with ``extra_names``, e.g. its romaji title).
 
-    An exact normalised match wins; otherwise the most similar title, if it is similar enough.
-    Returns (match or None, similarity 0..1)."""
+    Seasons count: a title for a different season than the one asked for ("Show 2nd Season" when you
+    gave "Show") scores half, so it is never taken for the match. Otherwise the most similar title wins,
+    if it is similar enough. Returns (match or None, similarity 0..1)."""
     names = [name, *extra_names]
+    wanted = season or season_of(name) or 1
     best: Anime | None = None
     best_score = 0.0
     for anime in results:
-        score = max(similarity(n, anime.title) for n in names if n)
+        score, _ = _season_score(names, wanted, anime)
         if score > best_score:
             best, best_score = anime, score
     if best is not None and best_score >= MIN_MATCH_SIMILARITY:
         return best, best_score
     return None, best_score
+
+
+def other_season_note(name: str, results: Iterable[Anime], season: int | None = None) -> str:
+    """"Found 'X' but it is season 1" when the only close titles are for another season (else '')."""
+    wanted = season or season_of(name) or 1
+    best, best_season, best_score = None, 1, 0.0
+    for anime in results:
+        base = similarity(strip_season(name), strip_season(anime.title))
+        their = season_of(anime.title) or 1
+        if their != wanted and base > best_score:
+            best, best_season, best_score = anime, their, base
+    if best is not None and best_score >= MIN_MATCH_SIMILARITY:
+        return f"Only “{best.title}” (season {best_season}) was found, but you asked for season {wanted}."
+    return ""
 
 
 @dataclass
@@ -164,6 +252,7 @@ class BatchItem:
     source: str = "list"  # "list" or "folder"
     have: dict[float, ParsedFile] = field(default_factory=dict)  # episodes found in the folder
     existing_resolution: int | None = None
+    season: int | None = None  # 2 or more when a later season is wanted (None = the first one)
     match: Anime | None = None
     candidates: list[Anime] = field(default_factory=list)
     score: float = 0.0
@@ -175,11 +264,12 @@ class BatchItem:
 
 
 def items_from_names(names: Iterable[str]) -> list[BatchItem]:
-    return [BatchItem(name=n) for n in names]
+    return [BatchItem(name=n, season=season_of(n)) for n in names]
 
 
 def items_from_library(shows: Iterable[LibraryShow]) -> list[BatchItem]:
-    return [BatchItem(name=s.name, source="folder", have=dict(s.episodes), existing_resolution=s.resolution)
+    return [BatchItem(name=s.search_name, source="folder", have=dict(s.episodes),
+                      existing_resolution=s.resolution, season=s.season)
             for s in shows]
 
 
@@ -189,26 +279,41 @@ def resolve_items(
     alt_names: Callable[[str], list[str]] | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> None:
-    """Find each item's show with ``search``. When the name finds nothing usable, ``alt_names(name)``
-    (the show's other-language titles) is tried. Failures are written to ``item.note``, never raised."""
+    """Find each item's show with ``search``. For season 2 and later the usual spellings of "<name> season N"
+    are searched. When nothing usable turns up, ``alt_names(name)`` (the show's other-language titles) is
+    tried. Failures are written to ``item.note``, never raised."""
     for index, item in enumerate(items, 1):
         try:
-            results = search(item.name)
-            extra: list[str] = []
-            match, score = find_match(item.name, results)
+            season = item.season or season_of(item.name)
+            results: list[Anime] = []
+            match, score, extra = None, 0.0, []
+
+            def gather(queries: list[str]) -> None:
+                nonlocal results, match, score
+                for query in queries:
+                    found = search(query)
+                    results = results + [r for r in found if r.session not in {x.session for x in results}]
+                    match, score = find_match(item.name, results, extra, season)
+                    if match is not None:
+                        return
+
+            gather(season_queries(item.name, season))
             if match is None and alt_names is not None:
                 try:
-                    extra = [n for n in alt_names(item.name) if n and n != item.name]
+                    extra = [n for n in alt_names(strip_season(item.name)) if n and n != item.name]
                 except Exception:  # noqa: BLE001 - the alternative names are a bonus
                     extra = []
                 for alt in extra:
-                    more = search(alt)
-                    results = results + [r for r in more if r.session not in {x.session for x in results}]
-                    match, score = find_match(item.name, results, extra)
+                    gather(season_queries(alt, season) if season and season > 1 else [alt])
                     if match is not None:
                         break
             item.candidates, item.match, item.score = results, match, score
-            item.note = "" if match else ("No match found." if not results else "Nothing similar enough was found.")
+            if match:
+                item.note = ""
+            elif not results:
+                item.note = "No match found."
+            else:
+                item.note = other_season_note(item.name, results, season) or "Nothing similar enough was found."
         except Exception as exc:  # noqa: BLE001 - one bad lookup must not stop the batch
             item.match, item.candidates, item.note = None, [], f"Search failed: {exc}"
         if progress:
@@ -229,6 +334,17 @@ def select_episode_numbers(item: BatchItem, available: Iterable[float], mode: st
     if mode == "same":
         return [n for n in available if n in have]
     return [n for n in available if n not in have]
+
+
+def numbering_note(item: BatchItem, available: Iterable[float]) -> str:
+    """A hint when none of your episode numbers exist on the site (a different numbering, usually for a later
+    season): "Your files are numbered 1-12 but the site lists 13-24"."""
+    available = sorted(set(available))
+    have = sorted(n for n in item.have if n < 1000)
+    if not have or not available or set(have) & set(available):
+        return ""
+    fmt = lambda nums: f"{nums[0]:g}\u2013{nums[-1]:g}"  # noqa: E731
+    return f"Your files are numbered {fmt(have)} but the site lists {fmt(available)} - check the season."
 
 
 # ---------------------------------------------------------------------------- which quality
@@ -321,7 +437,8 @@ def queue_items(items: list[BatchItem], provider, manager, site: str, mode: str,
             wanted = set(select_episode_numbers(item, [e.number for e in episodes], mode))
             chosen = [e for e in episodes if e.number in wanted]
             if not chosen:
-                result.note = "Nothing to download for this show."
+                result.note = ((numbering_note(item, [e.number for e in episodes]) if mode == "same" else "")
+                               or "Nothing to download for this show.")
             else:
                 added = manager.add(item.match.title, item.match.session, chosen, site=site, poster=item.match.poster,
                                     policy=policy if site == "animepahe" else None,
