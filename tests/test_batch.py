@@ -243,3 +243,18 @@ def test_numbering_note():
     assert "1–12" in numbering_note(mine, range(13, 25)) and "13–24" in numbering_note(mine, range(13, 25))
     assert numbering_note(mine, range(1, 25)) == ""  # overlapping numbers are fine
     assert numbering_note(BatchItem(name="list"), range(1, 5)) == ""
+
+
+def test_destination_is_turned_into_task_arguments(tmp_path):
+    from animepahe_dl.batch import Destination, _task_destination
+
+    make(tmp_path / "Show" / "Season 2" / "Show - S02E01 [1080p].mkv")
+    item = items_from_library(scan_library(tmp_path))[0]
+    assert _task_destination(item, None) == {}  # whatever Settings says
+    assert _task_destination(item, Destination("none")) == {"transfer_dir": ""}  # explicitly stay in the downloads
+    folder = str(tmp_path / "Show" / "Season 2")
+    assert _task_destination(item, Destination("source", copy=True)) == {
+        "transfer_dir": folder, "transfer_copy": True, "place_in": folder,
+        "style_samples": ["Show - S02E01 [1080p].mkv"]}
+    assert _task_destination(item, Destination("folder", "/lib")) == {"transfer_dir": "/lib", "transfer_copy": False}
+    assert _task_destination(BatchItem(name="list item"), Destination("source")) == {}  # no folder to go back to

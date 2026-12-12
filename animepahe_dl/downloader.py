@@ -18,7 +18,7 @@ from . import kwik
 from .animeheaven import AnimeHeaven
 from .animepahe import AnimePahe, Episode, choose_source
 from .batch import QualityPolicy, pick_source, season_of
-from .transfer import plan_placement, transfer_file
+from .transfer import find_show_dir, plan_in_folder, plan_placement, transfer_file
 from .verify import parse_listed_duration, verify_file
 from .config import Settings
 from .hls import Cancelled, HlsDownloader, load_media_playlist
@@ -58,6 +58,10 @@ class DownloadTask:
     existing_resolution: int | None = None  # resolution of the file you already have
     season: int | None = None  # for naming and placing in your library; None = read it from the title
     verified: str = ""  # what the check of the finished file found ("Verified: 23:41, 1280x720")
+    transfer_dir: str | None = None  # library folder for this download; None = the setting, "" = stay in downloads
+    transfer_copy: bool | None = None  # copy instead of move; None = the setting
+    place_in: str = ""  # an exact folder to put the file in (batch from a scanned folder)
+    style_samples: list[str] = field(default_factory=list)  # your file names there: the convention to follow
     id: int = field(default_factory=lambda: next(_ids))
     status: Status = Status.QUEUED
     source_label: str = ""
@@ -201,6 +205,8 @@ class DownloadManager:
         self.settings = settings
         self._mal = mal
         self._japanese_cache: dict[str, str | None] = {}
+        self._lookup_failed: dict[str, float] = {}  # anime title -> when the last lookup failed (do not hammer)
+        self._alt_names: dict[str, list[str]] = {}  # anime title -> its other spellings (English, romaji, synonyms)
         self._japanese_error = ""  # reason of the last failed lookup, shown on the task
         self._mal_lock = threading.Lock()  # also keeps Jikan requests to one at a time
         self.on_cloudflare = on_cloudflare
@@ -216,9 +222,13 @@ class DownloadManager:
     # ---------------------------------------------------------------- public API
     def add(self, anime_title: str, anime_session: str, episodes: list[Episode],
             site: str = "animepahe", poster: str = "", policy: QualityPolicy | None = None,
-            existing_resolution: int | None = None, season: int | None = None) -> list[DownloadTask]:
+            existing_resolution: int | None = None, season: int | None = None, transfer_dir: str | None = None,
+            transfer_copy: bool | None = None, place_in: str = "",
+            style_samples: list[str] | None = None) -> list[DownloadTask]:
         new = [DownloadTask(anime_title, anime_session, ep, site=site, poster=poster, policy=policy,
-                            existing_resolution=existing_resolution, season=season) for ep in episodes]
+                            existing_resolution=existing_resolution, season=season, transfer_dir=transfer_dir,
+                            transfer_copy=transfer_copy, place_in=place_in, style_samples=list(style_samples or []))
+               for ep in episodes]
         with self._cond:
             existing = {(t.site, t.anime_session, t.episode.session) for t in self._tasks if not t.status.finished}
             new = [t for t in new if (t.site, t.anime_session, t.episode.session) not in existing]
@@ -366,15 +376,19 @@ class DownloadManager:
         with self._mal_lock:
             if anime_title in self._japanese_cache:
                 return self._japanese_cache[anime_title]
+            if time.monotonic() - self._lookup_failed.get(anime_title, -1e9) < 300:
+                return None  # failed a moment ago (offline?): the next episode does not wait for it again
             try:
                 if self._mal is None:
                     self._mal = MalLookup()
                 match = self._mal.japanese_title(anime_title)
             except Exception as exc:  # noqa: BLE001 - lookup is optional; keep the English name
                 self._japanese_error = str(exc)
+                self._lookup_failed[anime_title] = time.monotonic()
                 return None  # not cached, so the next episode tries again
             self._japanese_error = ""
             title = match.title if match else None
+            self._alt_names[anime_title] = list(match.names) if match else []
             self._japanese_cache[anime_title] = title
             return title
 
@@ -510,31 +524,46 @@ class DownloadManager:
                      audio: str) -> Path:
         """Last step of a download: move it into your library (named like the files already there), or
         else apply the romaji rename inside the download folder."""
-        if self.settings.transfer_dir:
+        if self._transfer_root(task):
             return self._transfer(task, output, resolution, japanese)
         return self._apply_japanese_name(task, output, resolution, audio, japanese)
 
-    def _destination(self) -> Path | None:
-        root = Path(self.settings.transfer_dir) if self.settings.transfer_dir else None
-        return root if root is not None and root.is_dir() else None
+    def _transfer_root(self, task: DownloadTask) -> str:
+        """The library folder for this download: its own (batch) or the one in Settings; "" for none."""
+        return task.transfer_dir if task.transfer_dir is not None else self.settings.transfer_dir
+
+    def _destination(self, task: DownloadTask) -> Path | None:
+        root = self._transfer_root(task)
+        return Path(root) if root and Path(root).is_dir() else None
 
     def _library_titles(self, task: DownloadTask, japanese: str | None) -> list[str]:
-        return [t for t in dict.fromkeys([task.anime_title, japanese or ""]) if t]
+        """Every spelling of the show the library folder might use: the site's title, romaji, English, synonyms."""
+        names = [task.anime_title, japanese or "", *self._alt_names.get(task.anime_title, [])]
+        return [t for t in dict.fromkeys(names) if t]
 
     def _place(self, task: DownloadTask, resolution: int, extension: str, japanese: str | None):  # type: ignore[no-untyped-def]
         """Where the episode belongs in the destination library (a transfer.Placement), or None if the
         destination is not there."""
-        root = self._destination()
+        root = self._destination(task)
         if root is None:
             return None
         season = task.season or season_of(task.anime_title)
         new_name = japanese if (japanese and self.settings.rename_japanese) else task.anime_title
-        return plan_placement(root, self._library_titles(task, japanese), new_name, season, task.episode.number,
+        if task.place_in:  # the exact folder your files of this show are in
+            return plan_in_folder(Path(task.place_in), task.style_samples, new_name, season, task.episode.number,
+                                  resolution or None, extension, allow_other_versions=task.policy is not None)
+        titles = self._library_titles(task, japanese)
+        if find_show_dir(root, titles, season) is None:
+            # no folder under the site's title: ask for the show's other spellings (once per show) and look again,
+            # e.g. the site says "Frieren: Beyond Journey's End" and your folder is "Sousou no Frieren"
+            japanese = japanese or self.japanese_title_for(task)
+            titles = self._library_titles(task, japanese)
+        return plan_placement(root, titles, new_name, season, task.episode.number,
                               resolution or None, extension, allow_other_versions=task.policy is not None)
 
     def _in_library_already(self, task: DownloadTask, resolution: int) -> Path | None:
         """The destination folder when it already has this episode (so nothing needs downloading)."""
-        if not self.settings.transfer_dir:
+        if not self._transfer_root(task):
             return None
         placement = self._place(task, resolution, ".mp4", None)
         if placement is not None and placement.skip:
@@ -543,20 +572,21 @@ class DownloadManager:
 
     def _transfer(self, task: DownloadTask, output: Path, resolution: int, japanese: str | None) -> Path:
         settings = self.settings
-        if self._destination() is None:
-            task.message = f"Kept in the downloads folder (the library folder {settings.transfer_dir} was not found)"
+        if self._destination(task) is None:
+            task.message = f"Kept in the downloads folder (the library folder {self._transfer_root(task)} was not found)"
             return output
         if japanese is None and settings.rename_japanese:
             japanese = self.japanese_title_for(task)
+        copy = task.transfer_copy if task.transfer_copy is not None else settings.transfer_copy
         task.status = Status.MOVING
         task.message = "Moving to your library"
         try:
             placement = self._place(task, resolution, output.suffix, japanese)
-            final = transfer_file(output, placement, copy=settings.transfer_copy)  # type: ignore[arg-type]
+            final = transfer_file(output, placement, copy=copy)  # type: ignore[arg-type]
         except OSError as exc:
             task.message = f"Kept in the downloads folder ({exc})"
             return output
-        task.message = f"{'Copied' if settings.transfer_copy else 'Moved'} to {final.parent}"
+        task.message = f"{'Copied' if copy else 'Moved'} to {final.parent}"
         return final
 
     def _apply_japanese_name(self, task: DownloadTask, output: Path, resolution: int, audio: str,

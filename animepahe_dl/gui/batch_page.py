@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -12,10 +13,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..batch import (
-    BatchItem, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
+    BatchItem, Destination, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
     numbering_note, parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
 )
 from ..config import SITE_LABELS, SITES
+from ..transfer import preview_target
 from .theme import emphasize
 
 if TYPE_CHECKING:
@@ -32,6 +34,11 @@ EPISODE_CHOICES = [
     ("The episodes I already have (folder) / all episodes (list)", "same"),
     ("Only the episodes I am missing", "missing"),
     ("All episodes", "all"),
+]
+DESTINATION_CHOICES = [
+    ("Leave them in the download folder", "none"),
+    ("Into the folder I scanned: each show's own folder, files named like mine", "source"),
+    ("Into my library folder: picks the show's folder and Season folder, names like the files there", "folder"),
 ]
 COLUMNS = ["", "Your show", "Found on the site", "Episodes to get", "Note"]
 
@@ -127,10 +134,31 @@ class BatchPage(QWidget):
         for label, value in EPISODE_CHOICES:
             self.episodes.addItem(label, value)
         self.av1 = QCheckBox("Also allow AV1 files (smaller, but they play on fewer devices)")
+        self.dest = QComboBox()
+        for label, value in DESTINATION_CHOICES:
+            self.dest.addItem(label, value)
+        self.dest.setToolTip("The show's folder and Season folder are chosen from the names of the folders and files "
+                             "already there (also under its English or romaji spelling); a new show gets a folder "
+                             "named like the rest. Nothing is overwritten.")
+        self.dest.currentIndexChanged.connect(self._dest_changed)
+        self.dest_folder = QLineEdit(ctx.settings.transfer_dir)
+        self.dest_folder.setPlaceholderText("Your anime library folder")
+        self.dest_browse = QPushButton("Browse…")
+        self.dest_browse.clicked.connect(self._browse_dest)
+        dest_row = QWidget()
+        dr = QHBoxLayout(dest_row)
+        dr.setContentsMargins(0, 0, 0, 0)
+        dr.addWidget(self.dest_folder, 1)
+        dr.addWidget(self.dest_browse)
+        self.dest_copy = QCheckBox("Copy instead of move (keep the downloaded file too)")
+        self.dest_copy.setChecked(ctx.settings.transfer_copy)
         form.addRow("Site", self.site_box)
         form.addRow("Size", self.quality)
         form.addRow("Episodes", self.episodes)
         form.addRow("", self.av1)
+        form.addRow("Finished episodes", self.dest)
+        form.addRow("", dest_row)
+        form.addRow("", self.dest_copy)
         pl.addLayout(form)
         self.find_btn = emphasize(QPushButton("Find shows"))
         self.find_btn.setObjectName("primary")
@@ -176,16 +204,48 @@ class BatchPage(QWidget):
         layout.addLayout(footer)
         self._source(0)
         self._set_review_enabled(False)
+        self.firsts: dict[int, float | None] = {}  # id(item) -> first episode it would get (for the example name)
 
     # ------------------------------------------------------------------ inputs
     def _source(self, index: int) -> None:
         self.sources.setCurrentIndex(index)
+        self._source_changed(index)
         for i in range(self.sources.count()):  # the stack is only as tall as the page that is showing
             page = self.sources.widget(i)
             page.setSizePolicy(QSizePolicy.Policy.Preferred,
                                QSizePolicy.Policy.Preferred if i == index else QSizePolicy.Policy.Ignored)
         self.names_btn.setChecked(index == 0)
         self.folder_btn.setChecked(index == 1)
+
+    def _source_changed(self, index: int) -> None:
+        """A scanned folder can be written back into; a plain list has no folder, so it uses the library."""
+        if not hasattr(self, "dest"):
+            return
+        folder_mode = index == 1
+        self.dest.model().item(1).setEnabled(folder_mode)
+        kind = self.dest.currentData()
+        if folder_mode and kind == "none":
+            self.dest.setCurrentIndex(1)  # where your anime already is, named like it
+        elif not folder_mode and kind == "source":
+            self.dest.setCurrentIndex(2 if self.dest_folder.text().strip() else 0)
+        self._dest_changed()
+
+    def _dest_changed(self, *_args) -> None:  # type: ignore[no-untyped-def]
+        kind = self.dest.currentData()
+        self.dest_folder.setEnabled(kind == "folder")
+        self.dest_browse.setEnabled(kind == "folder")
+        self.dest_copy.setEnabled(kind != "none")
+        if self.items:
+            self._fill_table()  # the example names change with the destination
+
+    def _browse_dest(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Your anime library", self.dest_folder.text())
+        if path:
+            self.dest_folder.setText(path)
+
+    def _destination(self) -> Destination:
+        kind = self.dest.currentData()
+        return Destination(kind, self.dest_folder.text().strip() if kind == "folder" else "", self.dest_copy.isChecked())
 
     def _browse(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Folder with your anime", self.folder.text())
@@ -251,7 +311,9 @@ class BatchPage(QWidget):
         try:
             episodes = provider.episodes(item.match.session)
             numbers = [e.number for e in episodes]
-            self.counts[id(item)] = len(select_episode_numbers(item, numbers, self.mode))
+            wanted = select_episode_numbers(item, numbers, self.mode)
+            self.counts[id(item)] = len(wanted)
+            self.firsts[id(item)] = wanted[0] if wanted else None
             item.note = numbering_note(item, numbers) if self.mode == "same" else ""
         except Exception as exc:  # noqa: BLE001
             item.note = f"Could not list episodes: {exc}"
@@ -272,6 +334,7 @@ class BatchPage(QWidget):
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         policy = self._policy()
+        destination = self._destination()
         for row, item in enumerate(self.items):
             check = QTableWidgetItem()
             count = self.counts.get(id(item), 0)
@@ -286,6 +349,12 @@ class BatchPage(QWidget):
                 note = (note + "  " if note else "") + f"Size: {policy.describe(item.existing_resolution)}"
             elif item.match:
                 note = (note + "  " if note else "") + "AnimeHeaven has one quality"
+            first = self.firsts.get(id(item))
+            if item.match and first is not None:
+                example = preview_target(item, destination, policy, first, self.ctx.settings.transfer_dir
+                                         if destination.kind != "none" else "")
+                if example:
+                    note = (note + "  " if note else "") + f"→ e.g. {example}"
             cells = [check, QTableWidgetItem(shown), QTableWidgetItem(matched),
                      QTableWidgetItem(str(count) if item.match else ""), QTableWidgetItem(note)]
             for col, cell in enumerate(cells):
@@ -357,6 +426,11 @@ class BatchPage(QWidget):
             return
         provider = self.ctx.provider(self.site)
         policy, mode, site = self._policy(), self.mode, self.site
+        destination = self._destination()
+        if destination.kind == "folder" and not Path(destination.folder).is_dir():
+            QMessageBox.warning(self, "Batch", "The library folder you chose does not exist. Pick it with Browse…, "
+                                               "or choose another place for the finished episodes.")
+            return
         self._set_busy(True, "Adding to the queue…")
 
         def done(results) -> None:  # type: ignore[no-untyped-def]
@@ -368,5 +442,6 @@ class BatchPage(QWidget):
             if queued:
                 self.ctx.show_queue()
 
-        self.ctx.jobs.submit(lambda: queue_items(chosen, provider, self.ctx.manager, site, mode, policy), done,
+        self.ctx.jobs.submit(lambda: queue_items(chosen, provider, self.ctx.manager, site, mode, policy,
+                                                destination=destination), done,
                              lambda exc: (self._set_busy(False), self.status.setText(f"Could not queue: {exc}")))

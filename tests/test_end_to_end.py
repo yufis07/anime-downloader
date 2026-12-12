@@ -417,3 +417,62 @@ def test_checking_can_be_switched_off(site, tmp_path, monkeypatch):
 
     task, calls = _verify_setup(site, tmp_path, monkeypatch, VerifyResult(), verify_mode="off")
     assert task.status == Status.DONE and calls == [] and task.verified == ""
+
+
+def test_cli_batch_puts_smaller_copies_back_where_your_files_are(site, tmp_path, monkeypatch, capsys):
+    from animepahe_dl import cli
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "anime"
+    show = library / "Test Anime"
+    for n in (1, 2):
+        show.mkdir(parents=True, exist_ok=True)
+        (show / f"[Group] Test Anime - {n:02d} (720p) [ABCD123{n}].mkv").write_bytes(b"x")
+    downloads = tmp_path / "downloads"
+    common = ["--base-url", site, "batch", "--folder", str(library), "-o", str(downloads), "--into-source"]
+
+    assert cli.main([*common, "--dry-run"]) == 0
+    assert "e.g. Test Anime/Test Anime - 01 (480p).mp4" in capsys.readouterr().out  # the resolution is an estimate
+    assert cli.main([*common, "--yes"]) == 0
+    names = sorted(p.name for p in show.iterdir())
+    # the originals stay; the copies follow their naming (no release group or hash), at the new resolution
+    assert names == ["Test Anime - 01 (360p).ts", "Test Anime - 02 (360p).ts",
+                     "[Group] Test Anime - 01 (720p) [ABCD1231].mkv", "[Group] Test Anime - 02 (720p) [ABCD1232].mkv"]
+    assert not [p for p in downloads.rglob("*") if p.is_file()]
+
+
+def test_explicit_no_transfer_overrides_the_setting(site, tmp_path, monkeypatch):
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "library"
+    library.mkdir()
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(tmp_path / "dl"), transfer_dir=str(library), segment_workers=4)
+    manager = DownloadManager(api, settings)
+    episodes = api.episodes(ANIME)
+    kept = manager.add("Test & Anime", ANIME, episodes[:1], transfer_dir="")
+    moved = manager.add("Test & Anime", ANIME, episodes[1:2])
+    manager.wait_all(poll=0.1)
+    assert str(tmp_path / "dl") in kept[0].output_path and "Moved to" not in kept[0].message
+    assert str(library) in moved[0].output_path
+    manager.shutdown()
+
+
+def test_other_spellings_find_the_existing_show_folder(site, tmp_path, monkeypatch):
+    from animepahe_dl.mal import MalTitle
+
+    class FakeMal:  # the site calls the show "Test & Anime"; the library folder uses the romaji name
+        def japanese_title(self, title):
+            return MalTitle(mal_id=1, title="Tesuto Anime", title_english="Test & Anime", synonyms=["Test Show"])
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "library"
+    (library / "Ongoing" / "Tesuto Anime").mkdir(parents=True)
+    (library / "Ongoing" / "Tesuto Anime" / "Tesuto Anime - Episode 1.mkv").write_bytes(b"x")
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(tmp_path / "dl"), transfer_dir=str(library), segment_workers=4)
+    manager = DownloadManager(api, settings, mal=FakeMal())
+    task = manager.add("Test & Anime", ANIME, api.episodes(ANIME)[1:2])[0]  # episode 2
+    manager.wait_all(poll=0.1)
+    assert task.status == Status.DONE, task.message
+    assert task.output_path == str(library / "Ongoing" / "Tesuto Anime" / "Tesuto Anime - Episode 2.ts")
+    manager.shutdown()

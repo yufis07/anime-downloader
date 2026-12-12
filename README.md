@@ -39,6 +39,10 @@ downloads the episodes you pick, several at a time, as `.mp4` files.
   the playlist's pieces), video and audio streams, picture size for the chosen quality and, in *Full* mode, a decode of
   every frame. A file that fails is set aside as `... (unverified)` and never reaches your library. `cli verify`
   checks any file. Needs ffmpeg.
+- **Batch destination.** On the Batch page, finished episodes can go back into the folder you scanned (each show's
+  own folder or `Season N` folder, files named like yours) or into another library folder; the review table shows an
+  example name first. The show's folder and season folder are picked from the names already there, under any spelling
+  of the title.
 - **Auto-transfer to your library.** Set *Move finished episodes to* in Settings (or `--transfer-to` on the
   command line). Finished episodes go into the show's folder there (and its `Season N` folder) and take the
   naming of the files already in it, e.g. `Show - S02E03 [480p].mp4`; a new show gets a folder named like the rest.

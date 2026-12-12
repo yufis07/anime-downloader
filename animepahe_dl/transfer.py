@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .batch import (
-    VIDEO_EXTENSIONS, clean_show_name, normalize_title, parse_episode_filename, season_of, similarity, strip_season,
+    VIDEO_EXTENSIONS, BatchItem, Destination, QualityPolicy, clean_show_name, normalize_title, parse_episode_filename, season_of, similarity, strip_season,
 )
 from .utils import sanitize_filename
 
@@ -30,7 +30,8 @@ _SEASON_EP = re.compile(r"[Ss](?P<s>\d{1,2})(?P<mid>[ ._-]?)[Ee](?P<e>\d{1,4})")
 _EP_WORD = re.compile(r"(?P<sep>[\s._-]*)(?P<word>Episode|Ep\.?|E)(?P<gap>\s*)(?P<num>\d{1,4})(?!\d)", re.I)
 _DASH_EP = re.compile(r"(?P<sep>[\s._]+-[\s._]*)(?P<num>\d{1,4})(?:v\d)?(?=[\s._\[\(]|$)")
 _TRAILING_EP = re.compile(r"(?P<sep>[\s._]+)(?P<num>\d{1,4})$")
-_SEASON_DIR = re.compile(r"^(?P<word>season|s)(?P<gap>[ ._-]*)(?P<num>\d{1,2})$", re.I)
+_SEASON_DIR = re.compile(r"^(?P<word>season|series|s)(?P<gap>[ ._-]*)(?P<num>\d{1,2})$", re.I)
+_SEASON_DIR_ORDINAL = re.compile(r"^(?P<num>\d{1,2})(?:st|nd|rd|th)[ ._-]*season$", re.I)
 
 
 # ---------------------------------------------------------------------------- naming convention
@@ -132,15 +133,28 @@ def _subdirs(folder: Path) -> list[Path]:
         return []
 
 
+def _season_dir_parts(name: str) -> tuple[str, str, int, int] | None:
+    """(word, gap, pad width, season number) of a season folder name; word 'ordinal' is "2nd Season"."""
+    match = _SEASON_DIR.match(name)
+    if match:
+        return match.group("word"), match.group("gap"), _width(match.group("num")), int(match.group("num"))
+    match = _SEASON_DIR_ORDINAL.match(name)
+    if match:
+        return "ordinal", " ", 1, int(match.group("num"))
+    return None
+
+
 def season_dir_style(show_dir: Path) -> tuple[str, str, int] | None:
-    """(word, gap, pad width) of the "Season 2" / "S02" sub-folders in ``show_dir``; None if it has none."""
-    found = [(m.group("word"), m.group("gap"), _width(m.group("num")))
-             for d in _subdirs(show_dir) if (m := _SEASON_DIR.match(d.name))]
+    """(word, gap, pad width) of the "Season 2" / "S02" / "2nd Season" sub-folders in ``show_dir``; None if none."""
+    found = [parts[:3] for d in _subdirs(show_dir) if (parts := _season_dir_parts(d.name))]
     return Counter(found).most_common(1)[0][0] if found else None
 
 
 def season_dir_name(style: tuple[str, str, int], season: int) -> str:
     word, gap, width = style
+    if word == "ordinal":
+        suffix = "th" if 10 <= season % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(season % 10, "th")
+        return f"{season}{suffix} Season"
     return f"{word}{gap}{season:0{width}d}"
 
 
@@ -153,7 +167,12 @@ def find_show_dir(root: Path, titles: list[str], season: int | None) -> Path | N
     wanted_season = season or 1
     keys = {normalize_title(strip_season(t)) for t in titles if t}
     best: tuple[float, Path] | None = None
-    for folder in _subdirs(root):
+    children = _subdirs(root)
+    candidates = list(children)
+    for child in children[:80]:  # libraries grouped by letter or status: "A/Attack on Titan", "Ongoing/Show"
+        if _season_dir_parts(child.name) is None and not _video_files(child):
+            candidates += _subdirs(child)
+    for folder in candidates:
         base = strip_season(clean_show_name(folder.name) or folder.name)
         if not normalize_title(base):
             continue
@@ -177,9 +196,9 @@ def _neighbour_season_files(show_dir: Path, season: int) -> list[Path]:
     """Files of the season folder closest to ``season`` (the one before it if there is one)."""
     folders = []
     for d in _subdirs(show_dir):
-        m = _SEASON_DIR.match(d.name)
-        if m and _video_files(d):
-            folders.append((int(m.group("num")), d))
+        parts = _season_dir_parts(d.name)
+        if parts and _video_files(d):
+            folders.append((parts[3], d))
     if not folders:
         return []
     earlier = [f for f in folders if f[0] < season]
@@ -251,6 +270,67 @@ def plan_placement(root: Path, titles: list[str], new_folder_name: str, season: 
     if float(episode) in have:
         return Placement(path=target_dir, skip="that episode is already in the destination folder")
     return Placement(path=target_dir / style.render(season, episode, resolution, extension))
+
+
+def plan_in_folder(target_dir: Path, sample_names: list[str], fallback_name: str, season: int | None,
+                   episode: float, resolution: int | None, extension: str,
+                   allow_other_versions: bool = False) -> Placement:
+    """Place an episode into a folder that is already known (the one your files were scanned from), named like
+    ``sample_names`` (your files of that show). With no samples the files in the folder, then a plain default,
+    are the model."""
+    target_dir = Path(target_dir)
+    style = infer_style(sample_names) or infer_style([f.name for f in _video_files(target_dir)])
+    if style is None:
+        style = default_style(strip_season(fallback_name) or fallback_name, bool(season and season > 1))
+    have = set()
+    for f in _video_files(target_dir):
+        parsed = parse_episode_filename(f.name)
+        if allow_other_versions and parsed.resolution != resolution:
+            continue
+        have.add(parsed.number)
+    if float(episode) in have:
+        return Placement(path=target_dir, skip="that episode is already in the destination folder")
+    return Placement(path=target_dir / style.render(season, episode, resolution, extension))
+
+
+LADDER = (1080, 720, 480, 360)
+
+
+def example_resolution(policy: QualityPolicy, existing: int | None) -> int:
+    """The resolution a copy will probably have, for showing an example name."""
+    if policy.kind == "smallest":
+        return LADDER[-1]
+    if policy.kind == "fixed":
+        return max((r for r in LADDER if r <= policy.value), default=LADDER[-1])
+    if existing:
+        return next((r for r in LADDER if r < existing), LADDER[-1])
+    return 480
+
+
+def preview_target(item: BatchItem, destination: Destination | None, policy: QualityPolicy, episode: float,
+                   settings_dir: str = "") -> str:
+    """Where and under what name an episode of ``item`` would be saved, e.g. ``Dandadan/Season 2/Dandadan - S02E03
+    [480p].mp4`` (the folder part is relative to the library root). '' when it stays in the download folder."""
+    kind = destination.kind if destination else ("folder" if settings_dir else "none")
+    folder = destination.folder if destination and destination.kind == "folder" else settings_dir
+    resolution = example_resolution(policy, item.existing_resolution)
+    season = item.season
+    if kind == "source" and item.directory:
+        target = Path(item.directory)
+        placement = plan_in_folder(target, item.samples, item.name, season, episode, resolution, ".mp4",
+                                   allow_other_versions=True)
+        return f"{target.name}/{placement.path.name}" if not placement.skip else ""
+    if kind == "folder" and folder and Path(folder).is_dir():
+        root = Path(folder)
+        placement = plan_placement(root, [item.match.title if item.match else item.name], item.match.title if item.match
+                                   else item.name, season, episode, resolution, ".mp4", allow_other_versions=True)
+        if placement.skip:
+            return ""
+        try:
+            return placement.path.relative_to(root).as_posix()
+        except ValueError:
+            return str(placement.path)
+    return ""
 
 
 def transfer_file(source: Path, placement: Placement, copy: bool = False) -> Path:
