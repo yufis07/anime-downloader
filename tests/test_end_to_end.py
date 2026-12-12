@@ -366,3 +366,54 @@ def test_missing_library_folder_keeps_the_download(site, tmp_path, monkeypatch):
     assert Path(task.output_path).exists() and str(tmp_path / "dl") in task.output_path
     assert not (tmp_path / "unplugged").exists()  # a missing drive is not created
     manager.shutdown()
+
+
+def _verify_setup(site, tmp_path, monkeypatch, result, **settings_kw):
+    from animepahe_dl.verify import VerifyResult  # noqa: F401 - the tests build results
+
+    calls = []
+
+    def fake_verify(path, ffmpeg, mode="quick", expected_duration=None, expected_height=None, **kw):
+        calls.append({"path": Path(path), "mode": mode, "duration": expected_duration, "height": expected_height,
+                      "listed": kw.get("listed_duration")})
+        return result
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    monkeypatch.setattr(dl_module, "verify_file", fake_verify)
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(tmp_path / "dl"), segment_workers=4, **settings_kw)
+    manager = DownloadManager(api, settings)
+    task = manager.add("Test & Anime", ANIME, api.episodes(ANIME)[:1])[0]
+    manager.wait_all(poll=0.1)
+    manager.shutdown()
+    return task, calls
+
+
+def test_a_verified_download_reports_what_was_checked(site, tmp_path, monkeypatch):
+    from animepahe_dl.verify import MediaInfo, VerifyResult
+
+    ok = VerifyResult(verified=True, info=MediaInfo(duration=100.0, width=1280, height=720, video_codec="h", audio_codec="a"))
+    task, calls = _verify_setup(site, tmp_path, monkeypatch, ok)
+    assert task.status == Status.DONE and task.verified == "Verified: 1:40, 1280x720"
+    assert len(calls) == 1 and calls[0]["mode"] == "quick"
+    assert calls[0]["duration"] == 5.0 * len(SEGMENTS)  # the sum of the playlist's piece durations
+    assert calls[0]["height"] == 720 and calls[0]["listed"] == 24 * 60  # the chosen quality, the site's listed length
+
+
+def test_a_failed_check_keeps_the_file_aside_and_never_transfers_it(site, tmp_path, monkeypatch):
+    from animepahe_dl.verify import VerifyResult
+
+    library = tmp_path / "library"
+    library.mkdir()
+    bad = VerifyResult(verified=True, problems=["it lasts 0:03 but the pieces add up to 0:10"])
+    task, _ = _verify_setup(site, tmp_path, monkeypatch, bad, transfer_dir=str(library))
+    assert task.status == Status.FAILED and task.message.startswith("Check failed: it lasts")
+    assert "(unverified)" in task.output_path and Path(task.output_path).exists()
+    assert not list(library.rglob("*"))  # nothing reached the library
+
+
+def test_checking_can_be_switched_off(site, tmp_path, monkeypatch):
+    from animepahe_dl.verify import VerifyResult
+
+    task, calls = _verify_setup(site, tmp_path, monkeypatch, VerifyResult(), verify_mode="off")
+    assert task.status == Status.DONE and calls == [] and task.verified == ""

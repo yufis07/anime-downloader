@@ -19,6 +19,7 @@ from .animeheaven import AnimeHeaven
 from .animepahe import AnimePahe, Episode, choose_source
 from .batch import QualityPolicy, pick_source, season_of
 from .transfer import plan_placement, transfer_file
+from .verify import parse_listed_duration, verify_file
 from .config import Settings
 from .hls import Cancelled, HlsDownloader, load_media_playlist
 from .http import CloudflareChallenge
@@ -31,6 +32,7 @@ class Status(str, Enum):
     RESOLVING = "Resolving"
     DOWNLOADING = "Downloading"
     MUXING = "Stitching via FFmpeg"
+    VERIFYING = "Checking the file"
     MOVING = "Moving to your library"
     DONE = "Completed"
     SKIPPED = "Already exists"
@@ -55,6 +57,7 @@ class DownloadTask:
     policy: QualityPolicy | None = None  # batch downloads: which smaller version to take
     existing_resolution: int | None = None  # resolution of the file you already have
     season: int | None = None  # for naming and placing in your library; None = read it from the title
+    verified: str = ""  # what the check of the finished file found ("Verified: 23:41, 1280x720")
     id: int = field(default_factory=lambda: next(_ids))
     status: Status = Status.QUEUED
     source_label: str = ""
@@ -467,9 +470,40 @@ class DownloadManager:
             pass
         if output == final_mp4:
             task.message = ""
+        total = sum(s.duration for s in segments)
+        output = self._verify(task, output, total or None, source.resolution)
+        if task.status == Status.FAILED:
+            return
         output = self._finish_file(task, output, source.resolution, japanese, source.audio)
         task.output_path = str(output)
         task.status = Status.DONE
+
+    # ------------------------------------------------------------------ checking the result
+    def _verify(self, task: DownloadTask, output: Path, expected_duration: float | None,
+                expected_height: int | None) -> Path:
+        """Compare the finished file with what the source announced (see verify.py). A file that fails is kept
+        but renamed "(unverified)", never moved into your library, and the download is marked failed."""
+        mode = self.settings.verify_mode
+        if mode == "off":
+            return output
+        task.status = Status.VERIFYING
+        task.message = "Checking the finished file"
+        result = verify_file(output, find_ffmpeg(self.settings.ffmpeg_path), mode, expected_duration, expected_height,
+                             listed_duration=parse_listed_duration(task.episode.duration))
+        task.verified = result.text()
+        if result.problems:
+            bad = output.with_name(f"{output.stem} (unverified){output.suffix}")
+            try:
+                os.replace(output, bad)
+                output = bad
+            except OSError:
+                pass
+            task.output_path = str(output)
+            task.status = Status.FAILED
+            task.message = "Check failed: " + task.verified
+            return output
+        task.message = ""
+        return output
 
     # ------------------------------------------------------------------ your library
     def _finish_file(self, task: DownloadTask, output: Path, resolution: int, japanese: str | None,
@@ -647,6 +681,9 @@ class DownloadManager:
             (Path(settings.download_dir) / ".parts").rmdir()
         except OSError:
             pass
+        output = self._verify(task, output, sum(s.duration for s in segments) or None if needs_remux else None, None)
+        if task.status == Status.FAILED:
+            return
         output = self._finish_file(task, output, 0, japanese, task.episode.audio or "jpn")
         task.output_path = str(output)
         task.status = Status.DONE

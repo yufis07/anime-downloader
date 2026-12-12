@@ -167,7 +167,7 @@ class AnimeCard(QFrame):
 
 STATE_KEYS = {
     Status.QUEUED: "queued", Status.RESOLVING: "resolving", Status.DOWNLOADING: "downloading",
-    Status.MUXING: "stitching", Status.MOVING: "moving", Status.DONE: "completed", Status.SKIPPED: "completed",
+    Status.MUXING: "stitching", Status.VERIFYING: "moving", Status.MOVING: "moving", Status.DONE: "completed", Status.SKIPPED: "completed",
     Status.FAILED: "failed", Status.CANCELLED: "cancelled",
 }
 
@@ -272,6 +272,8 @@ class DownloadRow(QFrame):
             bits.append(format_bytes(task.bytes_done))
         if task.segments_total and task.status == Status.DOWNLOADING:
             bits.append(f"{task.segments_done}/{task.segments_total} segments")
+        if task.verified and task.status == Status.DONE:
+            bits.append(task.verified)
         if task.message:
             bits.append(task.message)
         elif task.output_path and task.status.finished:

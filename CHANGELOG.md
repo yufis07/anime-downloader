@@ -2,6 +2,20 @@
 
 Newest first. The version number is shown in the sidebar next to the build (commit) the exe was made from.
 
+## 1.5.0 - 2026-12-12
+
+### Added
+- **Every finished download is checked** against what the source announced (needs ffmpeg; *Settings → Check
+  finished files*: Off / Quick / Full):
+  - the **length** must match the sum of the playlist's pieces (a missing or cut-off piece fails it);
+  - there must be a **video and an audio stream**, and the picture must fit the **quality that was chosen**
+    (a 480p copy must not be 1080p); the site's **listed episode length** catches a clearly wrong video;
+  - **Full** also decodes every frame and fails on any decoder error.
+  A file that fails is kept as `... (unverified).mp4`, marked failed with the reason and **never moved into your
+  library**; *Retry* downloads it again. What was checked shows on the finished row ("Verified: 23:41, 1280x720").
+- `cli verify FILE... [--duration 24:00] [--height 720] [--full]` checks any video files, and `--verify off|quick|full`
+  works on `cli download` and `cli batch`.
+
 ## 1.4.0 - 2026-12-12
 
 ### Added

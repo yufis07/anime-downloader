@@ -88,6 +88,7 @@ class Settings:
     rename_japanese: bool = False
     transfer_dir: str = ""  # move finished episodes into this library folder (empty: leave them in download_dir)
     transfer_copy: bool = False  # copy instead of move
+    verify_mode: str = "quick"  # check finished files: "off", "quick" (length, streams, size) or "full" (also decode)
     icon_style: str = "blade"  # built-in icon: "blade" or "classic"
     tray_icon: bool = True  # show a system-tray icon (needed for notifications)
     notify_finished: bool = True  # notification when the download queue empties
@@ -140,6 +141,8 @@ class Settings:
         if not self.animeheaven_url.startswith(("http://", "https://")):
             self.animeheaven_url = "https://" + self.animeheaven_url
         self.transfer_dir = (self.transfer_dir or "").strip()
+        if self.verify_mode not in ("off", "quick", "full"):
+            self.verify_mode = "quick"
         if self.icon_style not in ("blade", "classic"):
             self.icon_style = "blade"
         if self.site not in SITES:
