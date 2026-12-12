@@ -81,6 +81,15 @@ class SettingsPage(QWidget):
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._pick_folder)
         form.addRow("Download folder", _row(self.folder, browse))
+        self.transfer = QLineEdit()
+        self.transfer.setPlaceholderText("Optional: your anime library folder")
+        self.transfer.setToolTip("Finished episodes are moved here and named like the files already in it "
+                                 "(its show folders, Season folders and file-name pattern are copied)")
+        transfer_browse = QPushButton("Browse…")
+        transfer_browse.clicked.connect(self._pick_transfer)
+        form.addRow("Move finished episodes to", _row(self.transfer, transfer_browse))
+        self.transfer_copy = QCheckBox("Copy instead of move (keep the file in the download folder too)")
+        form.addRow("", self.transfer_copy)
         self.template = QLineEdit()
         self.template.setToolTip("Placeholders: {anime} {episode} {quality} {audio} {title}")
         form.addRow("File name pattern", self.template)
@@ -210,6 +219,8 @@ class SettingsPage(QWidget):
     def load(self) -> None:
         s = self.ctx.settings
         self.folder.setText(s.download_dir)
+        self.transfer.setText(s.transfer_dir)
+        self.transfer_copy.setChecked(s.transfer_copy)
         self.template.setText(s.filename_template)
         self.quality.setCurrentIndex(max(0, self.quality.findData(s.quality)))
         self.audio.setCurrentIndex(max(0, self.audio.findData(s.audio)))
@@ -237,6 +248,8 @@ class SettingsPage(QWidget):
     def save(self) -> None:
         s = self.ctx.settings
         s.download_dir = self.folder.text().strip() or s.download_dir
+        s.transfer_dir = self.transfer.text().strip()
+        s.transfer_copy = self.transfer_copy.isChecked()
         s.filename_template = self.template.text()
         s.quality = self.quality.currentData()
         s.audio = self.audio.currentData()
@@ -329,6 +342,11 @@ class SettingsPage(QWidget):
         self.ctx.settings.save()
         self.ctx.reset_identity()
         self._update_cf_status()
+
+    def _pick_transfer(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Your anime library", self.transfer.text() or self.folder.text())
+        if path:
+            self.transfer.setText(path)
 
     def _pick_folder(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Download folder", self.folder.text())
