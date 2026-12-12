@@ -19,7 +19,7 @@ from .animeheaven import AnimeHeaven, parse_anime_id
 from .animepahe import AnimePahe, parse_anime_session
 from .batch import (
     EPISODE_MODES, POLICIES, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
-    parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
+    numbering_note, parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
 )
 from .details import DetailsClient
 from .config import Settings
@@ -184,10 +184,13 @@ def cmd_batch(args: argparse.Namespace) -> int:
             print(f"  ✖ {item.name}: could not list episodes ({exc})")
             item.match = None
             continue
-        count = len(select_episode_numbers(item, [e.number for e in episodes], mode))
+        numbers = [e.number for e in episodes]
+        count = len(select_episode_numbers(item, numbers, mode))
         plan_total += count
+        hint = numbering_note(item, numbers) if mode == "same" else ""
         print(f"  ✔ {item.name}{have} → {item.match.title} ({item.score:.0%}): {count} episode(s), "
-              f"{policy.describe(item.existing_resolution) if site == 'animepahe' else 'the site has one quality'}")
+              f"{policy.describe(item.existing_resolution) if site == 'animepahe' else 'the site has one quality'}"
+              + (f"\n      ! {hint}" if hint else ""))
     matched = [i for i in items if i.match is not None]
     if args.dry_run or not matched:
         print(f"\n{len(matched)} of {len(items)} matched, {plan_total} episode(s). Nothing queued"

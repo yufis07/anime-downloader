@@ -165,3 +165,81 @@ def test_download_sizes_are_matched_to_sources():
     assert sources["A"].size_mb == 91
     assert sources["D"].size_mb == 210  # the "eng" badge picks the dub
     assert sources["B"].size_mb == 0 and sources["C"].size_mb == 0  # 1080p H.264 / AV1 twins: ambiguous, left unknown
+
+
+# ---------------------------------------------------------------- seasons
+from animepahe_dl.batch import (  # noqa: E402
+    numbering_note, other_season_note, season_of, season_queries, strip_season,
+)
+
+
+def test_season_of_and_strip_season():
+    cases = {
+        "Dandadan Season 2": 2, "Dandadan 2nd Season": 2, "Dandadan S02": 2, "Dandadan S2": 2, "Mob Psycho 100 II": 2,
+        "Overlord III": 3, "Haikyuu!! 2": 2, "Show S02E03": 2, "Dandadan": None, "Mob Psycho 100": None, "86": None,
+        "Steins;Gate 0": None, "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season": 2, "Fate/stay night S1": 1,
+    }
+    for title, season in cases.items():
+        assert season_of(title) == season, title
+    assert strip_season("Dandadan 2nd Season") == "Dandadan"
+    assert strip_season("Mob Psycho 100 II") == "Mob Psycho 100"
+    assert strip_season("Mob Psycho 100") == "Mob Psycho 100"
+    assert season_queries("Dandadan", 1) == ["Dandadan"]
+    assert season_queries("Dandadan Season 2", 2) == ["Dandadan Season 2", "Dandadan 2nd Season", "Dandadan 2"]
+
+
+def test_matching_respects_the_season():
+    s1, s2 = anime("Dandadan", "s1"), anime("Dandadan 2nd Season", "s2")
+    assert find_match("Dandadan", [s2, s1])[0].session == "s1"  # the first season, even when listed after
+    assert find_match("Dandadan Season 2", [s1, s2])[0].session == "s2"
+    assert find_match("Dandadan Season 2", [s1])[0] is None  # only the wrong season exists: no match
+    assert find_match("Dandadan", [s2])[0] is None
+    assert "season 1" in other_season_note("Dandadan Season 2", [s1])
+    assert other_season_note("Dandadan", [s1]) == ""
+    # a season given separately (folder scan) works like one in the name
+    assert find_match("Dandadan", [s1, s2], season=2)[0].session == "s2"
+
+
+def test_resolve_items_searches_the_season_spellings():
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        return {"dandadan": [anime("Dandadan", "s1")], "dandadan 2nd season": [anime("Dandadan 2nd Season", "s2")]}.get(query.lower(), [])
+
+    items = items_from_names(["Dandadan Season 2", "Dandadan", "Ghost Season 3"])
+    resolve_items(items, search)
+    assert items[0].match.session == "s2" and items[0].note == ""
+    assert items[1].match.session == "s1"
+    assert items[2].match is None and items[2].note == "No match found."
+    assert "Dandadan 2nd Season" in calls and calls.count("Dandadan") == 1  # stopped searching once found
+
+    only_first = items_from_names(["Dandadan Season 2"])
+    resolve_items(only_first, lambda q: [anime("Dandadan", "s1")])
+    assert only_first[0].match is None and "season 1" in only_first[0].note
+
+
+def test_scan_keeps_seasons_apart(tmp_path):
+    for season in (1, 2):
+        for n in (1, 2, 3):
+            make(tmp_path / "Dandadan" / f"Season {season}" / f"Dandadan - S0{season}E0{n} [1080p].mkv", 10 * season)
+    make(tmp_path / "Mushoku Tensei S2" / "Mushoku Tensei - 01 [720p].mkv")
+    make(tmp_path / "Mushoku Tensei" / "Mushoku Tensei - 01 [1080p].mkv")
+    make(tmp_path / "[Group] Blue Lock - S02E01 [480p].mkv")
+    found = scan_library(tmp_path)
+    keys = [(s.name, s.season) for s in found]
+    assert keys == [("Blue Lock", 2), ("Dandadan", 1), ("Dandadan", 2), ("Mushoku Tensei", None), ("Mushoku Tensei", 2)]
+    by = {(s.name, s.season): s for s in found}
+    assert sorted(by[("Dandadan", 2)].episodes) == [1.0, 2.0, 3.0] and by[("Dandadan", 2)].bytes == 60
+    assert sorted(by[("Dandadan", 1)].episodes) == [1.0, 2.0, 3.0]  # season 1 was not overwritten by season 2
+    assert by[("Mushoku Tensei", 2)].resolution == 720 and by[("Mushoku Tensei", None)].resolution == 1080
+    items = {i.name: i for i in items_from_library(found)}
+    assert set(items) == {"Blue Lock Season 2", "Dandadan", "Dandadan Season 2", "Mushoku Tensei", "Mushoku Tensei Season 2"}
+    assert items["Dandadan Season 2"].season == 2 and items["Dandadan"].season == 1
+
+
+def test_numbering_note():
+    mine = BatchItem(name="X", have={float(n): None for n in range(1, 13)})
+    assert "1–12" in numbering_note(mine, range(13, 25)) and "13–24" in numbering_note(mine, range(13, 25))
+    assert numbering_note(mine, range(1, 25)) == ""  # overlapping numbers are fine
+    assert numbering_note(BatchItem(name="list"), range(1, 5)) == ""

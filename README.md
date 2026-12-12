@@ -37,7 +37,8 @@ downloads the episodes you pick, several at a time, as `.mp4` files.
   episode list has the whole window.
 - **Batch.** Give a list of names or a folder you already have; each show is looked up and smaller copies are
   queued (one step below your files, the smallest available, or a fixed cap), never bigger than what you have.
-  Review the matches first and change any that are wrong. `cli batch` does the same from the command line.
+  Seasons are kept apart (`Show/Season 2`, `Show S2`, `S02E03`) and a title for the wrong season is never taken as
+  the match. Review the matches first and change any that are wrong. `cli batch` does the same from the command line.
 - **Watchlist.** Click **☆ Follow** on a show. The **Watchlist** page checks all followed shows when the app
   starts (and on demand), shows a **N new** badge, and downloads the new episodes in one click. Episode lists mark
   what you already have with ✓, and **Select missing** picks the rest.

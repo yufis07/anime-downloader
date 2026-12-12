@@ -2,6 +2,19 @@
 
 Newest first. The version number is shown in the sidebar next to the build (commit) the exe was made from.
 
+## 1.3.1 - 2026-12-12
+
+### Fixed
+- **Batch now follows the season.** Before, "Show Season 2" (or a `Show S2` folder) was searched as plain "Show"
+  and could be matched to season 1; `Show/Season 1` and `Show/Season 2` sub-folders were merged into one show,
+  so episode numbers of different seasons overwrote each other. Now:
+  - seasons are read from folder names (`Season 2`, `S2`, `2nd Season`, `II`) and file names (`S02E03`) and kept
+    apart, each looked up on its own;
+  - for season 2 and later the usual spellings ("Show Season 2", "Show 2nd Season", "Show 2") are searched;
+  - a title for another season is never taken as the match: you get "Only 'Show' (season 1) was found, but you
+    asked for season 2" instead of the wrong download;
+  - when none of your episode numbers exist on the site (a different numbering), the row says so.
+
 ## 1.3.0 - 2026-12-12
 
 ### Added
