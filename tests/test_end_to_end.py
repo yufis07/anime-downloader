@@ -64,7 +64,7 @@ class FakeSite(BaseHTTPRequestHandler):
             return self._send(
                 f'<button data-src="{host}/kwik/e/low" data-resolution="360" data-audio="jpn" data-av1="0">x</button>'
                 f'<button data-src="{host}/kwik/e/high" data-resolution="720" data-audio="jpn" data-av1="0">x</button>')
-        if path == "/kwik/e/high":
+        if path in ("/kwik/e/high", "/kwik/e/low"):
             js = f"const source='{host}/cdn/uwu.m3u8';const player=new Plyr(document.querySelector('video'));"
             return self._send(f"<html><script>{pack(js)}</script></html>")
         if path.startswith("/cdn/"):
@@ -261,3 +261,44 @@ def test_download_renamed_to_japanese_title(site, tmp_path, monkeypatch):
     assert all(os.path.exists(t.output_path) for t in tasks)
     assert not (tmp_path / "Test Anime").exists()
     manager.shutdown()
+
+
+def test_batch_policy_downloads_the_smaller_copy_or_skips(site, tmp_path, monkeypatch):
+    from animepahe_dl.batch import QualityPolicy
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(tmp_path), max_parallel_episodes=2, segment_workers=4)
+    manager = DownloadManager(api, settings)
+    episodes = api.episodes(ANIME)
+    smaller = manager.add("Smaller", ANIME, episodes[:1], policy=QualityPolicy("below"), existing_resolution=720)
+    nothing = manager.add("Nothing", ANIME, episodes[1:2], policy=QualityPolicy("below"), existing_resolution=360)
+    manager.wait_all(poll=0.1)
+    assert smaller[0].status == Status.DONE and smaller[0].source_label.startswith("360p"), smaller[0].message
+    assert nothing[0].status == Status.SKIPPED and "No smaller version" in nothing[0].message
+    assert "you have 360p" in nothing[0].message
+    manager.shutdown()
+
+
+def test_cli_batch_from_a_folder(site, tmp_path, monkeypatch, capsys):
+    from animepahe_dl import cli
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "mine"
+    for n in (1, 2):
+        (library / "Test Anime").mkdir(parents=True, exist_ok=True)
+        (library / "Test Anime" / f"Test Anime - {n:02d} [720p].mkv").write_bytes(b"x")
+    (library / "Unknown Show").mkdir()
+    (library / "Unknown Show" / "Unknown Show - 01 [1080p].mkv").write_bytes(b"x")
+    out = tmp_path / "small"
+    common = ["--base-url", site, "batch", "--folder", str(library), "-o", str(out)]
+
+    assert cli.main([*common, "--dry-run"]) == 0
+    text = capsys.readouterr().out
+    assert "Test Anime" in text and "2 episode(s)" in text and "below 720p" in text
+    assert "Unknown Show" in text and "Nothing similar enough" in text and "dry run" in text
+    assert not out.exists()
+
+    assert cli.main([*common, "--yes"]) == 0
+    assert sorted(p.name for p in out.rglob("*.ts")) == ["Test & Anime - Episode 01.ts", "Test & Anime - Episode 02.ts"]
+    assert "Queued 2 episode(s)" in capsys.readouterr().out

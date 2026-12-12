@@ -27,6 +27,7 @@ from ..notifications import QueueWatcher
 from ..updates import CHECK_INTERVAL, UpdateCheck, check_for_update, current_build
 from ..http import DEFAULT_USER_AGENT, CloudflareChallenge, HttpClient
 from ..utils import find_ffmpeg, format_speed, open_in_file_manager
+from .batch_page import BatchPage
 from .queue_page import QueuePage
 from .search_page import SearchPage
 from .settings_page import SettingsPage
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self.pages.setObjectName("pages")
         self.search_page = SearchPage(self)
         self.watchlist_page = WatchlistPage(self)
+        self.batch_page = BatchPage(self)
         self.queue_page = QueuePage(self)
         self.settings_page = SettingsPage(self)
         self.settings_page.saved.connect(self._settings_saved)
@@ -128,6 +130,7 @@ class MainWindow(QMainWindow):
         for index, (label, icon, page) in enumerate((
             ("Search && Discover", "search", self.search_page),  # '&&' = literal '&' in Qt buttons
             ("Watchlist", "bookmark", self.watchlist_page),
+            ("Batch", "list", self.batch_page),
             ("Download Queue", "download", self.queue_page),
             ("Settings", "settings", self.settings_page),
         )):

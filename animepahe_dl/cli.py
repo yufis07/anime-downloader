@@ -13,9 +13,15 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
 
 from .animeheaven import AnimeHeaven, parse_anime_id
 from .animepahe import AnimePahe, parse_anime_session
+from .batch import (
+    EPISODE_MODES, POLICIES, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
+    parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
+)
+from .details import DetailsClient
 from .config import Settings
 from .downloader import DownloadManager, Status
 from .http import CloudflareChallenge, HttpClient, HttpError
@@ -107,6 +113,10 @@ def cmd_download(args: argparse.Namespace) -> int:
 
     manager = DownloadManager(api, settings, animeheaven=heaven)
     manager.add(title, session, chosen, site=site)
+    return _run_until_done(manager)
+
+
+def _run_until_done(manager: DownloadManager) -> int:
     try:
         while manager.is_busy():
             line = " | ".join(
@@ -125,6 +135,75 @@ def cmd_download(args: argparse.Namespace) -> int:
         print(f"E{format_episode(task.episode.number)}: {task.status.value} {task.output_path} {task.message}".rstrip())
         failed += task.status == Status.FAILED
     return 1 if failed else 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    """Look up a list of names (or the shows in a folder) and queue smaller copies."""
+    settings, api = _build(args)
+    if args.output:
+        settings.download_dir = args.output
+    if args.audio:
+        settings.audio = args.audio
+    if args.parallel:
+        settings.max_parallel_episodes = args.parallel
+    settings.normalize()
+    heaven = _heaven(settings)
+    site = args.site
+    provider = heaven if site == "animeheaven" else api
+
+    if args.folder:
+        shows = scan_library(args.folder)
+        if not shows:
+            print(f"No video files found in {args.folder}")
+            return 1
+        items = items_from_library(shows)
+        mode = args.episodes or "same"
+    else:
+        names: list[str] = list(parse_name_list("\n".join(args.name or [])))
+        if args.list:
+            names += parse_name_list(Path(args.list).read_text(encoding="utf-8-sig"))
+        names = parse_name_list("\n".join(names))
+        if not names:
+            print("Give names with --name, a text file with --list, or a folder with --folder.")
+            return 1
+        items = items_from_names(names)
+        mode = args.episodes or "all"
+    policy = QualityPolicy(args.policy, args.quality, args.allow_av1)
+
+    print(f"Looking up {len(items)} show(s) on {site}…")
+    resolve_items(items, provider.search, alt_names_from_anilist(DetailsClient()))
+    plan_total = 0
+    for item in items:
+        have = f" (you have {len(item.have)} ep, {item.existing_resolution or '?'}p)" if item.have else ""
+        if item.match is None:
+            print(f"  ✖ {item.name}{have}: {item.note}")
+            continue
+        try:
+            episodes = provider.episodes(item.match.session)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ✖ {item.name}: could not list episodes ({exc})")
+            item.match = None
+            continue
+        count = len(select_episode_numbers(item, [e.number for e in episodes], mode))
+        plan_total += count
+        print(f"  ✔ {item.name}{have} → {item.match.title} ({item.score:.0%}): {count} episode(s), "
+              f"{policy.describe(item.existing_resolution) if site == 'animepahe' else 'the site has one quality'}")
+    matched = [i for i in items if i.match is not None]
+    if args.dry_run or not matched:
+        print(f"\n{len(matched)} of {len(items)} matched, {plan_total} episode(s). Nothing queued"
+              + (" (dry run)." if args.dry_run else "."))
+        return 0 if matched else 1
+    if not args.yes and input(f"\nQueue {plan_total} episode(s) from {len(matched)} show(s)? [y/N] ").strip().lower() != "y":
+        print("Cancelled.")
+        return 0
+
+    manager = DownloadManager(api, settings, animeheaven=heaven)
+    results = queue_items(matched, provider, manager, site, mode, policy)
+    for r in results:
+        if r.note:
+            print(f"  {r.item.name}: {r.note}")
+    print(f"Queued {sum(r.queued for r in results)} episode(s) into {settings.download_dir}")
+    return _run_until_done(manager)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -155,6 +234,27 @@ def main(argv: list[str] | None = None) -> int:
     download.add_argument("--japanese-names", action="store_true",
                           help="Rename the file and folder to the Japanese title (MyAnimeList) once downloaded")
     download.set_defaults(func=cmd_download)
+
+    batch = sub.add_parser("batch", help="Look up a list of names or the shows in a folder and download smaller copies")
+    batch.add_argument("--name", action="append", help="A show name (repeat for several)")
+    batch.add_argument("--list", help="Text file with one show name per line")
+    batch.add_argument("--folder", help="A folder of shows you already have (one sub-folder per show, or loose files)")
+    batch.add_argument("--site", choices=("animepahe", "animeheaven"), default="animepahe")
+    batch.add_argument("--policy", choices=POLICIES, default="below",
+                       help="below: one step under your files (default); smallest: the smallest version; "
+                            "fixed: best version up to --quality")
+    batch.add_argument("--quality", type=int, default=480, choices=(1080, 720, 480, 360),
+                       help="Cap for --policy fixed (default 480)")
+    batch.add_argument("--episodes", choices=EPISODE_MODES,
+                       help="same = the episodes you have (default for --folder), missing = the ones you lack, "
+                            "all = everything (default for names)")
+    batch.add_argument("--allow-av1", action="store_true", help="Also consider AV1 files (smaller, play on fewer devices)")
+    batch.add_argument("-a", "--audio", choices=("jpn", "eng", "any"))
+    batch.add_argument("-o", "--output", help="Download folder")
+    batch.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
+    batch.add_argument("--dry-run", action="store_true", help="Only show what would be downloaded")
+    batch.add_argument("-y", "--yes", action="store_true", help="Do not ask for confirmation")
+    batch.set_defaults(func=cmd_batch)
 
     args = parser.parse_args(argv)
     try:

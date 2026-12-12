@@ -17,6 +17,7 @@ from typing import Callable
 from . import kwik
 from .animeheaven import AnimeHeaven
 from .animepahe import AnimePahe, Episode, choose_source
+from .batch import QualityPolicy, pick_source
 from .config import Settings
 from .hls import Cancelled, HlsDownloader, load_media_playlist
 from .http import CloudflareChallenge
@@ -49,6 +50,8 @@ class DownloadTask:
     episode: Episode
     site: str = "animepahe"
     poster: str = ""
+    policy: QualityPolicy | None = None  # batch downloads: which smaller version to take
+    existing_resolution: int | None = None  # resolution of the file you already have
     id: int = field(default_factory=lambda: next(_ids))
     status: Status = Status.QUEUED
     source_label: str = ""
@@ -206,8 +209,10 @@ class DownloadManager:
 
     # ---------------------------------------------------------------- public API
     def add(self, anime_title: str, anime_session: str, episodes: list[Episode],
-            site: str = "animepahe", poster: str = "") -> list[DownloadTask]:
-        new = [DownloadTask(anime_title, anime_session, ep, site=site, poster=poster) for ep in episodes]
+            site: str = "animepahe", poster: str = "", policy: QualityPolicy | None = None,
+            existing_resolution: int | None = None) -> list[DownloadTask]:
+        new = [DownloadTask(anime_title, anime_session, ep, site=site, poster=poster, policy=policy,
+                            existing_resolution=existing_resolution) for ep in episodes]
         with self._cond:
             existing = {(t.site, t.anime_session, t.episode.session) for t in self._tasks if not t.status.finished}
             new = [t for t in new if (t.site, t.anime_session, t.episode.session) not in existing]
@@ -378,7 +383,15 @@ class DownloadManager:
         task.status = Status.RESOLVING
         task.message = "Reading episode page"
         sources = self.api.sources(task.anime_session, task.episode.session)
-        source = choose_source(sources, settings.quality, settings.audio, settings.prefer_non_av1)
+        if task.policy is not None:  # batch: the smaller copy of something you have (or a small copy of a new show)
+            source = pick_source(sources, task.policy, settings.audio, task.existing_resolution)
+            if source is None:
+                task.status = Status.SKIPPED
+                have = f" (you have {task.existing_resolution}p)" if task.existing_resolution else ""
+                task.message = f"No smaller version available{have}"
+                return
+        else:
+            source = choose_source(sources, settings.quality, settings.audio, settings.prefer_non_av1)
         if source is None:
             raise RuntimeError("No playable source found")
         task.source_label = source.label
