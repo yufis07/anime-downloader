@@ -167,7 +167,7 @@ class AnimeCard(QFrame):
 
 STATE_KEYS = {
     Status.QUEUED: "queued", Status.RESOLVING: "resolving", Status.DOWNLOADING: "downloading",
-    Status.MUXING: "stitching", Status.DONE: "completed", Status.SKIPPED: "completed",
+    Status.MUXING: "stitching", Status.MOVING: "moving", Status.DONE: "completed", Status.SKIPPED: "completed",
     Status.FAILED: "failed", Status.CANCELLED: "cancelled",
 }
 

@@ -441,6 +441,7 @@ def queue_items(items: list[BatchItem], provider, manager, site: str, mode: str,
                                or "Nothing to download for this show.")
             else:
                 added = manager.add(item.match.title, item.match.session, chosen, site=site, poster=item.match.poster,
+                                    season=item.season,
                                     policy=policy if site == "animepahe" else None,
                                     existing_resolution=item.existing_resolution if site == "animepahe" else None)
                 result.queued = len(added)

@@ -17,7 +17,8 @@ from typing import Callable
 from . import kwik
 from .animeheaven import AnimeHeaven
 from .animepahe import AnimePahe, Episode, choose_source
-from .batch import QualityPolicy, pick_source
+from .batch import QualityPolicy, pick_source, season_of
+from .transfer import plan_placement, transfer_file
 from .config import Settings
 from .hls import Cancelled, HlsDownloader, load_media_playlist
 from .http import CloudflareChallenge
@@ -30,6 +31,7 @@ class Status(str, Enum):
     RESOLVING = "Resolving"
     DOWNLOADING = "Downloading"
     MUXING = "Stitching via FFmpeg"
+    MOVING = "Moving to your library"
     DONE = "Completed"
     SKIPPED = "Already exists"
     FAILED = "Failed"
@@ -52,6 +54,7 @@ class DownloadTask:
     poster: str = ""
     policy: QualityPolicy | None = None  # batch downloads: which smaller version to take
     existing_resolution: int | None = None  # resolution of the file you already have
+    season: int | None = None  # for naming and placing in your library; None = read it from the title
     id: int = field(default_factory=lambda: next(_ids))
     status: Status = Status.QUEUED
     source_label: str = ""
@@ -210,9 +213,9 @@ class DownloadManager:
     # ---------------------------------------------------------------- public API
     def add(self, anime_title: str, anime_session: str, episodes: list[Episode],
             site: str = "animepahe", poster: str = "", policy: QualityPolicy | None = None,
-            existing_resolution: int | None = None) -> list[DownloadTask]:
+            existing_resolution: int | None = None, season: int | None = None) -> list[DownloadTask]:
         new = [DownloadTask(anime_title, anime_session, ep, site=site, poster=poster, policy=policy,
-                            existing_resolution=existing_resolution) for ep in episodes]
+                            existing_resolution=existing_resolution, season=season) for ep in episodes]
         with self._cond:
             existing = {(t.site, t.anime_session, t.episode.session) for t in self._tasks if not t.status.finished}
             new = [t for t in new if (t.site, t.anime_session, t.episode.session) not in existing]
@@ -409,6 +412,12 @@ class DownloadManager:
                 task.output_path = str(existing)
                 task.message = ""
                 return
+        held = self._in_library_already(task, source.resolution)
+        if held is not None:
+            task.status = Status.SKIPPED
+            task.output_path = str(held)
+            task.message = "Already in your library"
+            return
 
         self._check_cancel(task)
         task.message = "Resolving stream"
@@ -458,9 +467,63 @@ class DownloadManager:
             pass
         if output == final_mp4:
             task.message = ""
-        output = self._apply_japanese_name(task, output, source.resolution, source.audio, japanese)
+        output = self._finish_file(task, output, source.resolution, japanese, source.audio)
         task.output_path = str(output)
         task.status = Status.DONE
+
+    # ------------------------------------------------------------------ your library
+    def _finish_file(self, task: DownloadTask, output: Path, resolution: int, japanese: str | None,
+                     audio: str) -> Path:
+        """Last step of a download: move it into your library (named like the files already there), or
+        else apply the romaji rename inside the download folder."""
+        if self.settings.transfer_dir:
+            return self._transfer(task, output, resolution, japanese)
+        return self._apply_japanese_name(task, output, resolution, audio, japanese)
+
+    def _destination(self) -> Path | None:
+        root = Path(self.settings.transfer_dir) if self.settings.transfer_dir else None
+        return root if root is not None and root.is_dir() else None
+
+    def _library_titles(self, task: DownloadTask, japanese: str | None) -> list[str]:
+        return [t for t in dict.fromkeys([task.anime_title, japanese or ""]) if t]
+
+    def _place(self, task: DownloadTask, resolution: int, extension: str, japanese: str | None):  # type: ignore[no-untyped-def]
+        """Where the episode belongs in the destination library (a transfer.Placement), or None if the
+        destination is not there."""
+        root = self._destination()
+        if root is None:
+            return None
+        season = task.season or season_of(task.anime_title)
+        new_name = japanese if (japanese and self.settings.rename_japanese) else task.anime_title
+        return plan_placement(root, self._library_titles(task, japanese), new_name, season, task.episode.number,
+                              resolution or None, extension, allow_other_versions=task.policy is not None)
+
+    def _in_library_already(self, task: DownloadTask, resolution: int) -> Path | None:
+        """The destination folder when it already has this episode (so nothing needs downloading)."""
+        if not self.settings.transfer_dir:
+            return None
+        placement = self._place(task, resolution, ".mp4", None)
+        if placement is not None and placement.skip:
+            return placement.path
+        return None
+
+    def _transfer(self, task: DownloadTask, output: Path, resolution: int, japanese: str | None) -> Path:
+        settings = self.settings
+        if self._destination() is None:
+            task.message = f"Kept in the downloads folder (the library folder {settings.transfer_dir} was not found)"
+            return output
+        if japanese is None and settings.rename_japanese:
+            japanese = self.japanese_title_for(task)
+        task.status = Status.MOVING
+        task.message = "Moving to your library"
+        try:
+            placement = self._place(task, resolution, output.suffix, japanese)
+            final = transfer_file(output, placement, copy=settings.transfer_copy)  # type: ignore[arg-type]
+        except OSError as exc:
+            task.message = f"Kept in the downloads folder ({exc})"
+            return output
+        task.message = f"{'Copied' if settings.transfer_copy else 'Moved'} to {final.parent}"
+        return final
 
     def _apply_japanese_name(self, task: DownloadTask, output: Path, resolution: int, audio: str,
                              japanese: str | None = None) -> Path:
@@ -512,6 +575,13 @@ class DownloadManager:
                 task.output_path = str(existing)
                 task.message = ""
                 return
+
+        held = self._in_library_already(task, 0)
+        if held is not None:
+            task.status = Status.SKIPPED
+            task.output_path = str(held)
+            task.message = "Already in your library"
+            return
 
         self._check_cancel(task)
         url = site.video_url(task.episode.session)
@@ -577,6 +647,6 @@ class DownloadManager:
             (Path(settings.download_dir) / ".parts").rmdir()
         except OSError:
             pass
-        output = self._apply_japanese_name(task, output, 0, task.episode.audio or "jpn", japanese)
+        output = self._finish_file(task, output, 0, japanese, task.episode.audio or "jpn")
         task.output_path = str(output)
         task.status = Status.DONE

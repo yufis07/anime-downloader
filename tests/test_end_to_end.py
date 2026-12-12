@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -320,3 +321,48 @@ def test_cli_batch_does_not_download_the_wrong_season(site, tmp_path, monkeypatc
     assert "Test Anime Season 2" in text and "season 1" in text and "you asked for season 2" in text
     # only the first season is on the (fake) site, so only that one is queued
     assert "Queued 1 episode(s)" in text and len(list(out.rglob("*.ts"))) == 1
+
+
+def test_finished_downloads_are_moved_into_the_library_with_its_naming(site, tmp_path, monkeypatch):
+    from animepahe_dl.batch import QualityPolicy
+
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    library = tmp_path / "library"
+    (library / "Test Anime").mkdir(parents=True)
+    (library / "Test Anime" / "Test Anime - 01 [720p].mkv").write_bytes(b"x")  # you already have episode 1
+    downloads = tmp_path / "downloads"
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(downloads), transfer_dir=str(library), max_parallel_episodes=2,
+                        segment_workers=4)
+    manager = DownloadManager(api, settings)
+    episodes = api.episodes(ANIME)
+
+    # a normal download of an episode the library already has is not even downloaded
+    skipped = manager.add("Test & Anime", ANIME, episodes[:1])
+    manager.wait_all(poll=0.1)
+    assert skipped[0].status == Status.SKIPPED and skipped[0].message == "Already in your library"
+
+    # a batch "smaller copy" of episodes 1 and 2 lands next to the original, named like it
+    small = manager.add("Test & Anime", ANIME, episodes[:2], policy=QualityPolicy("below"), existing_resolution=720)
+    manager.wait_all(poll=0.1)
+    assert [t.status for t in small] == [Status.DONE, Status.DONE], [t.message for t in small]
+    names = sorted(p.name for p in (library / "Test Anime").iterdir())
+    assert names == ["Test Anime - 01 [360p].ts", "Test Anime - 01 [720p].mkv", "Test Anime - 02 [360p].ts"]
+    assert small[0].output_path == str(library / "Test Anime" / "Test Anime - 01 [360p].ts")
+    assert "Moved to" in small[0].message
+    assert not [p for p in downloads.rglob("*") if p.is_file()]  # nothing left behind
+    manager.shutdown()
+
+
+def test_missing_library_folder_keeps_the_download(site, tmp_path, monkeypatch):
+    monkeypatch.setattr(dl_module, "find_ffmpeg", lambda _p="": None)
+    api = AnimePahe(HttpClient(retries=1), site)
+    settings = Settings(base_url=site, download_dir=str(tmp_path / "dl"), transfer_dir=str(tmp_path / "unplugged"),
+                        segment_workers=4)
+    manager = DownloadManager(api, settings)
+    task = manager.add("Test & Anime", ANIME, api.episodes(ANIME)[:1])[0]
+    manager.wait_all(poll=0.1)
+    assert task.status == Status.DONE and "was not found" in task.message
+    assert Path(task.output_path).exists() and str(tmp_path / "dl") in task.output_path
+    assert not (tmp_path / "unplugged").exists()  # a missing drive is not created
+    manager.shutdown()

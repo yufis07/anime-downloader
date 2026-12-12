@@ -2,6 +2,23 @@
 
 Newest first. The version number is shown in the sidebar next to the build (commit) the exe was made from.
 
+## 1.4.0 - 2026-12-12
+
+### Added
+- **Auto-transfer to your library.** Set *Move finished episodes to* in Settings (or `--transfer-to LIBRARY` on
+  `cli download` / `cli batch`). When an episode is done it is moved there and named the way that library
+  already names things:
+  - the show's folder is found by name (also under its romaji / English spelling) and `Season N` / `S02`
+    sub-folders are used when the show has them; a flat folder for one season only takes that season;
+  - the file name convention is read from the files already there (`Show - 03 [1080p].mkv`, `Show - S02E03 (720p)`,
+    `Show Episode 03`, `Some.Show.S01E07.720p` ...): separator, episode and season padding, resolution tag style,
+    and the show's own spelling. Release-group and hash tags are not copied;
+  - a new show gets a folder and names in the convention most of the library uses (or `Show - 01` if it is empty);
+  - an episode the library already has is not downloaded again; a smaller copy (batch) of an episode you have
+    in another resolution is placed next to it;
+  - nothing is overwritten, and if the library folder is missing (drive unplugged) the file stays in the
+    download folder with a message. *Copy instead of move* keeps both.
+
 ## 1.3.1 - 2026-12-12
 
 ### Fixed

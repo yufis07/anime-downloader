@@ -29,6 +29,13 @@ from .mal import MalLookup
 from .utils import format_episode, format_speed, parse_episode_selection
 
 
+def _apply_transfer(settings: Settings, args: argparse.Namespace) -> None:
+    if getattr(args, "transfer_to", None):
+        settings.transfer_dir = args.transfer_to
+    if getattr(args, "copy", False):
+        settings.transfer_copy = True
+
+
 def _heaven(settings: Settings) -> AnimeHeaven:
     return AnimeHeaven(HttpClient(), settings.animeheaven_url)
 
@@ -88,6 +95,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         settings.max_parallel_episodes = args.parallel
     if args.japanese_names:
         settings.rename_japanese = True
+    _apply_transfer(settings, args)
     settings.normalize()
 
     heaven = _heaven(settings)
@@ -146,6 +154,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         settings.audio = args.audio
     if args.parallel:
         settings.max_parallel_episodes = args.parallel
+    _apply_transfer(settings, args)
     settings.normalize()
     heaven = _heaven(settings)
     site = args.site
@@ -236,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     download.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
     download.add_argument("--japanese-names", action="store_true",
                           help="Rename the file and folder to the Japanese title (MyAnimeList) once downloaded")
+    download.add_argument("--transfer-to", metavar="LIBRARY",
+                          help="Move finished episodes into this library folder, named like the files already there")
+    download.add_argument("--copy", action="store_true", help="With --transfer-to: copy instead of move")
     download.set_defaults(func=cmd_download)
 
     batch = sub.add_parser("batch", help="Look up a list of names or the shows in a folder and download smaller copies")
@@ -255,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("-a", "--audio", choices=("jpn", "eng", "any"))
     batch.add_argument("-o", "--output", help="Download folder")
     batch.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
+    batch.add_argument("--transfer-to", metavar="LIBRARY",
+                       help="Move finished episodes into this library folder, named like the files already there")
+    batch.add_argument("--copy", action="store_true", help="With --transfer-to: copy instead of move")
     batch.add_argument("--dry-run", action="store_true", help="Only show what would be downloaded")
     batch.add_argument("-y", "--yes", action="store_true", help="Do not ask for confirmation")
     batch.set_defaults(func=cmd_batch)

@@ -25,7 +25,7 @@ LIGHT = {
 }
 STATUS_COLORS = {
     "queued": "#9ca3af", "resolving": "#38bdf8", "downloading": ACCENT, "stitching": "#f59e0b",
-    "completed": "#22c55e", "failed": "#ef4444", "cancelled": "#9ca3af", "paused": "#f59e0b",
+    "moving": "#38bdf8", "completed": "#22c55e", "failed": "#ef4444", "cancelled": "#9ca3af", "paused": "#f59e0b",
 }
 
 TOKENS = DARK
