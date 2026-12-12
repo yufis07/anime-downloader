@@ -141,6 +141,15 @@ class LibraryShow:
     bytes: int = 0
     folder: str = ""
     season: int | None = None  # 2 or more for later seasons; None for the first season
+    files: list[Path] = field(default_factory=list)  # the video files that make up this show / season
+
+    @property
+    def directory(self) -> str:
+        """The folder holding most of these files: where copies of this show / season belong."""
+        if not self.files:
+            return self.folder
+        parents = [str(f.parent) for f in self.files]
+        return max(set(parents), key=parents.count)
 
     @property
     def search_name(self) -> str:
@@ -174,6 +183,7 @@ def scan_library(root: Path | str) -> list[LibraryShow]:
             pass
         number = parsed.number if parsed.number is not None else float(len(show.episodes) + 1000)  # unnumbered file
         show.episodes.setdefault(number, parsed)
+        show.files.append(path)
 
     if not root.is_dir():
         return []
@@ -252,6 +262,8 @@ class BatchItem:
     source: str = "list"  # "list" or "folder"
     have: dict[float, ParsedFile] = field(default_factory=dict)  # episodes found in the folder
     existing_resolution: int | None = None
+    directory: str = ""  # folder your files of this show are in (folder source)
+    samples: list[str] = field(default_factory=list)  # their file names: the naming convention to follow
     season: int | None = None  # 2 or more when a later season is wanted (None = the first one)
     match: Anime | None = None
     candidates: list[Anime] = field(default_factory=list)
@@ -269,7 +281,8 @@ def items_from_names(names: Iterable[str]) -> list[BatchItem]:
 
 def items_from_library(shows: Iterable[LibraryShow]) -> list[BatchItem]:
     return [BatchItem(name=s.search_name, source="folder", have=dict(s.episodes),
-                      existing_resolution=s.resolution, season=s.season)
+                      existing_resolution=s.resolution, season=s.season, directory=s.directory,
+                      samples=[f.name for f in s.files])
             for s in shows]
 
 
@@ -407,6 +420,20 @@ def pick_source(sources: list[Source], policy: QualityPolicy, audio: str = "jpn"
     return min(pool, key=lambda s: (s.resolution, _size_key(s)))
 
 
+def _task_destination(item: BatchItem, destination: Destination | None) -> dict:
+    """Keyword arguments for ``DownloadManager.add`` that send this item's episodes to ``destination``."""
+    if destination is None:
+        return {}  # whatever Settings says
+    if destination.kind == "none":
+        return {"transfer_dir": ""}  # explicitly stay in the download folder
+    if destination.kind == "source" and item.directory:
+        return {"transfer_dir": item.directory, "transfer_copy": destination.copy,
+                "place_in": item.directory, "style_samples": list(item.samples)}
+    if destination.kind == "folder" and destination.folder:
+        return {"transfer_dir": destination.folder, "transfer_copy": destination.copy}
+    return {}
+
+
 # ---------------------------------------------------------------------------- queueing
 def alt_names_from_anilist(details_client) -> Callable[[str], list[str]]:  # type: ignore[no-untyped-def]
     """``alt_names`` for :func:`resolve_items`: the romaji and English titles AniList knows for a name."""
@@ -414,6 +441,25 @@ def alt_names_from_anilist(details_client) -> Callable[[str], list[str]]:  # typ
         found = details_client.fetch(name)
         return [found.romaji, found.english] if found else []
     return alt
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where finished episodes of a batch go.
+
+    ``kind``: ``none`` (stay in the download folder), ``source`` (back into the folder each show was scanned
+    from, named like those files) or ``folder`` (into ``folder``: its show folders and naming are followed)."""
+
+    kind: str = "none"
+    folder: str = ""
+    copy: bool = False
+
+    def describe(self) -> str:
+        if self.kind == "source":
+            return "the folder they were scanned from"
+        if self.kind == "folder":
+            return self.folder
+        return "the download folder"
 
 
 @dataclass
@@ -424,7 +470,8 @@ class QueueResult:
 
 
 def queue_items(items: list[BatchItem], provider, manager, site: str, mode: str,  # type: ignore[no-untyped-def]
-                policy: QualityPolicy, progress: Callable[[int, int], None] | None = None) -> list[QueueResult]:
+                policy: QualityPolicy, progress: Callable[[int, int], None] | None = None,
+                destination: Destination | None = None) -> list[QueueResult]:
     """Queue the chosen episodes of every matched item. ``provider`` is the site client
     (``episodes(session)``), ``manager`` a DownloadManager. Failures end up in the result's note."""
     results: list[QueueResult] = []
@@ -440,8 +487,9 @@ def queue_items(items: list[BatchItem], provider, manager, site: str, mode: str,
                 result.note = ((numbering_note(item, [e.number for e in episodes]) if mode == "same" else "")
                                or "Nothing to download for this show.")
             else:
+                where = _task_destination(item, destination)
                 added = manager.add(item.match.title, item.match.session, chosen, site=site, poster=item.match.poster,
-                                    season=item.season,
+                                    season=item.season, **where,
                                     policy=policy if site == "animepahe" else None,
                                     existing_resolution=item.existing_resolution if site == "animepahe" else None)
                 result.queued = len(added)

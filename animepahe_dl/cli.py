@@ -18,10 +18,11 @@ from pathlib import Path
 from .animeheaven import AnimeHeaven, parse_anime_id
 from .animepahe import AnimePahe, parse_anime_session
 from .batch import (
-    EPISODE_MODES, POLICIES, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
+    EPISODE_MODES, POLICIES, Destination, QualityPolicy, alt_names_from_anilist, items_from_library, items_from_names,
     numbering_note, parse_name_list, queue_items, resolve_items, scan_library, select_episode_numbers,
 )
 from .details import DetailsClient
+from .transfer import preview_target
 from .verify import VERIFY_MODES, parse_listed_duration, verify_file
 from .config import Settings
 from .downloader import DownloadManager, Status
@@ -180,7 +181,6 @@ def cmd_batch(args: argparse.Namespace) -> int:
         settings.audio = args.audio
     if args.parallel:
         settings.max_parallel_episodes = args.parallel
-    _apply_transfer(settings, args)
     _apply_verify(settings, args)
     settings.normalize()
     heaven = _heaven(settings)
@@ -205,6 +205,14 @@ def cmd_batch(args: argparse.Namespace) -> int:
         items = items_from_names(names)
         mode = args.episodes or "all"
     policy = QualityPolicy(args.policy, args.quality, args.allow_av1)
+    destination = None  # None: whatever Settings says
+    if args.into_source:
+        if not args.folder:
+            print("--into-source needs --folder (the folder the shows are scanned from).")
+            return 1
+        destination = Destination("source", copy=args.copy)
+    elif args.transfer_to:
+        destination = Destination("folder", args.transfer_to, args.copy)
 
     print(f"Looking up {len(items)} show(s) on {site}…")
     resolve_items(items, provider.search, alt_names_from_anilist(DetailsClient()))
@@ -221,12 +229,14 @@ def cmd_batch(args: argparse.Namespace) -> int:
             item.match = None
             continue
         numbers = [e.number for e in episodes]
-        count = len(select_episode_numbers(item, numbers, mode))
+        wanted = select_episode_numbers(item, numbers, mode)
+        count = len(wanted)
         plan_total += count
         hint = numbering_note(item, numbers) if mode == "same" else ""
+        example = (preview_target(item, destination, policy, wanted[0], settings.transfer_dir) if wanted else "")
         print(f"  ✔ {item.name}{have} → {item.match.title} ({item.score:.0%}): {count} episode(s), "
               f"{policy.describe(item.existing_resolution) if site == 'animepahe' else 'the site has one quality'}"
-              + (f"\n      ! {hint}" if hint else ""))
+              + (f"\n      ! {hint}" if hint else "") + (f"\n      \u2192 e.g. {example}" if example else ""))
     matched = [i for i in items if i.match is not None]
     if args.dry_run or not matched:
         print(f"\n{len(matched)} of {len(items)} matched, {plan_total} episode(s). Nothing queued"
@@ -237,7 +247,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         return 0
 
     manager = DownloadManager(api, settings, animeheaven=heaven)
-    results = queue_items(matched, provider, manager, site, mode, policy)
+    results = queue_items(matched, provider, manager, site, mode, policy, destination=destination)
     for r in results:
         if r.note:
             print(f"  {r.item.name}: {r.note}")
@@ -298,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("-p", "--parallel", type=int, help="Episodes downloaded at the same time")
     batch.add_argument("--verify", choices=VERIFY_MODES,
                        help="Check each finished file (default quick: length, streams, size; full also decodes it)")
+    batch.add_argument("--into-source", action="store_true",
+                       help="With --folder: put each finished episode back into the folder it was scanned from, "
+                            "named like your files there")
     batch.add_argument("--transfer-to", metavar="LIBRARY",
                        help="Move finished episodes into this library folder, named like the files already there")
     batch.add_argument("--copy", action="store_true", help="With --transfer-to: copy instead of move")

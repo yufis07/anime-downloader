@@ -129,3 +129,65 @@ def test_transfer_moves_cleans_up_and_never_overwrites(tmp_path):
 def test_name_style_is_a_plain_value():
     style = NameStyle(name="X", token=" - {e}")
     assert style.render(None, 3, 480, ".ts") == "X - 03.ts"
+
+
+# ---------------------------------------------------------------- a folder that is already known (batch from a scan)
+def test_plan_in_folder_follows_the_samples(tmp_path):
+    from animepahe_dl.transfer import plan_in_folder
+
+    folder = tmp_path / "Dandadan" / "Season 2"
+    touch(folder / "Dandadan - S02E01 [1080p].mkv")
+    touch(folder / "Dandadan - S02E02 [1080p].mkv")
+    mine = ["Dandadan - S02E01 [1080p].mkv", "Dandadan - S02E02 [1080p].mkv"]
+    placed = plan_in_folder(folder, mine, "Dandadan 2nd Season", 2, 3, 480, ".mp4", allow_other_versions=True)
+    assert placed.path == folder / "Dandadan - S02E03 [480p].mp4" and not placed.skip
+    # a smaller copy of an episode you have sits next to it; the same resolution would be a duplicate
+    assert plan_in_folder(folder, mine, "Dandadan", 2, 1, 480, ".mp4", allow_other_versions=True).path.name == \
+        "Dandadan - S02E01 [480p].mp4"
+    assert plan_in_folder(folder, mine, "Dandadan", 2, 1, 1080, ".mp4", allow_other_versions=True).skip
+    assert plan_in_folder(folder, mine, "Dandadan", 2, 1, 480, ".mp4").skip  # a normal download: already there
+    # loose files of several shows in one folder: only the samples of this show give the convention
+    root = tmp_path / "loose"
+    touch(root / "[Grp] Blue Lock - 05 [480p].mkv")
+    touch(root / "Other Show Episode 3.mp4")
+    p = plan_in_folder(root, ["[Grp] Blue Lock - 05 [480p].mkv"], "Blue Lock", None, 6, 360, ".mp4")
+    assert p.path == root / "Blue Lock - 06 [360p].mp4"
+    # nothing to learn from: a plain default
+    assert plan_in_folder(tmp_path / "new", [], "Show 2nd Season", 2, 4, None, ".mp4").path.name == "Show - S02E04.mp4"
+
+
+def test_preview_target(tmp_path):
+    from animepahe_dl.batch import BatchItem, Destination, QualityPolicy, items_from_library, scan_library
+    from animepahe_dl.transfer import example_resolution, preview_target
+
+    assert [example_resolution(QualityPolicy("below"), r) for r in (1080, 720, 480, 360, None)] == [720, 480, 360, 360, 480]
+    assert example_resolution(QualityPolicy("smallest"), 1080) == 360 and example_resolution(QualityPolicy("fixed", 700), 1080) == 480
+    touch(tmp_path / "mine" / "Dandadan" / "Season 2" / "Dandadan - S02E01 [1080p].mkv")
+    item = items_from_library(scan_library(tmp_path / "mine"))[0]
+    assert item.directory.endswith("Season 2") and item.samples == ["Dandadan - S02E01 [1080p].mkv"]
+    text = preview_target(item, Destination("source"), QualityPolicy("below"), 2.0)
+    assert text == "Season 2/Dandadan - S02E02 [720p].mp4"
+    assert preview_target(item, Destination("none"), QualityPolicy(), 2.0) == ""
+    assert preview_target(BatchItem(name="x"), Destination("source"), QualityPolicy(), 1.0) == ""
+
+
+# ---------------------------------------------------------------- picking the sub-folder from the names
+def test_show_folders_inside_group_folders_are_found(tmp_path):
+    touch(tmp_path / "A" / "Attack on Titan" / "Attack on Titan - 01 [1080p].mkv")
+    touch(tmp_path / "Ongoing" / "Dandadan" / "Dandadan - 01 [720p].mkv")
+    assert find_show_dir(tmp_path, ["Attack on Titan"], None) == tmp_path / "A" / "Attack on Titan"
+    assert find_show_dir(tmp_path, ["Dandadan"], None) == tmp_path / "Ongoing" / "Dandadan"
+    p = plan_placement(tmp_path, ["Dandadan"], "Dandadan", None, 2, 480, ".mp4")
+    assert p.path == tmp_path / "Ongoing" / "Dandadan" / "Dandadan - 02 [480p].mp4"
+
+
+def test_season_folder_styles(tmp_path):
+    touch(tmp_path / "Mushoku Tensei" / "1st Season" / "Mushoku Tensei - 01.mkv")
+    touch(tmp_path / "Mushoku Tensei" / "2nd Season" / "Mushoku Tensei - 01.mkv")
+    touch(tmp_path / "Overlord" / "Series 1" / "Overlord - S01E01.mkv")
+    touch(tmp_path / "Kaguya" / "S01" / "Kaguya - S01E01.mkv")
+    assert plan_placement(tmp_path, ["Mushoku Tensei"], "Mushoku Tensei", 3, 1, 480, ".mp4").path.parent.name == "3rd Season"
+    assert plan_placement(tmp_path, ["Mushoku Tensei"], "Mushoku Tensei", 2, 2, 480, ".mp4").path.parent.name == "2nd Season"
+    assert plan_placement(tmp_path, ["Overlord"], "Overlord", 2, 1, 480, ".mp4").path.parent.name == "Series 2"
+    p = plan_placement(tmp_path, ["Kaguya"], "Kaguya", 2, 1, 480, ".mp4")
+    assert p.path.parent.name == "S02" and p.path.name == "Kaguya - S02E01 [480p].mp4".replace(" [480p]", "")

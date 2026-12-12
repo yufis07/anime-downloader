@@ -2,6 +2,22 @@
 
 Newest first. The version number is shown in the sidebar next to the build (commit) the exe was made from.
 
+## 1.6.0 - 2026-12-12
+
+### Added
+- **Batch destination.** The Batch page has *Finished episodes*: leave them in the download folder, put them
+  **into the folder you scanned** (each show goes back into its own folder, or its `Season N` folder, with the file
+  named like your files there), or into **another library folder**. *Copy instead of move* is an option. The review
+  table shows an example (`→ e.g. Season 2/Dandadan - S02E01 [720p].mp4`) before anything is queued. On the command
+  line: `cli batch --folder D:\Anime --into-source` or `--transfer-to LIBRARY` (and `--copy`).
+- **The sub-folder is picked from the names already in the library**, in all cases that use a library folder:
+  the show's folder is found under any of its spellings (site title, romaji, English, synonyms - looked up when the
+  first name matches nothing), also inside group folders (`A/Attack on Titan`, `Ongoing/Show`); season folders named
+  `Season 2`, `S02`, `Series 2` or `2nd Season` are recognised and a new season gets one in the same style.
+
+### Changed
+- A batch can send its episodes somewhere other than the Settings destination (a per-download destination).
+
 ## 1.5.0 - 2026-12-12
 
 ### Added
