@@ -35,6 +35,9 @@ downloads the episodes you pick, several at a time, as `.mp4` files.
 - **Show page.** Opening a show gives a banner header with the cover, romaji and English title, score, year,
   studio, genres and a collapsible synopsis (from AniList, works for both sites). The search bar steps aside so the
   episode list has the whole window.
+- **Batch.** Give a list of names or a folder you already have; each show is looked up and smaller copies are
+  queued (one step below your files, the smallest available, or a fixed cap), never bigger than what you have.
+  Review the matches first and change any that are wrong. `cli batch` does the same from the command line.
 - **Watchlist.** Click **☆ Follow** on a show. The **Watchlist** page checks all followed shows when the app
   starts (and on demand), shows a **N new** badge, and downloads the new episodes in one click. Episode lists mark
   what you already have with ✓, and **Select missing** picks the rest.
@@ -141,6 +144,8 @@ AnimePaheDL.exe cli search "frieren"
 AnimePaheDL.exe cli download "https://animepahe.pw/anime/<id>" -e 1-12 -q 1080 -a jpn -o D:\Anime
 AnimePaheDL.exe cli search "frieren" --site animeheaven
 AnimePaheDL.exe cli download "https://animeheaven.me/anime.php?ak2gr" -e 1-3
+AnimePaheDL.exe cli batch --folder D:\Anime --dry-run
+AnimePaheDL.exe cli batch --list shows.txt --policy smallest --yes
 AnimePaheDL.exe cli download "frieren" -e 5- -q 720 --cookie cf_clearance=... --user-agent "Mozilla/5.0 ..."
 ```
 
@@ -170,6 +175,7 @@ Settings and the browser profile live in `%APPDATA%\AnimePaheDL`.
 | `animepahe_dl/updates.py` | Update check against the rolling `latest` release (compares build commits) |
 | `animepahe_dl/discover.py` | Trending / this season / top rated lists for the Discover home (AniList, cached) |
 | `animepahe_dl/details.py` | Synopsis, genres, score and banner for the show page (AniList) |
+| `animepahe_dl/batch.py` | Batch import: name lists, folder scan, show matching, "smaller copy" source choice |
 | `animepahe_dl/library.py` | Watchlist and download history (`library.json`) |
 | `animepahe_dl/kwik.py` | JavaScript unpacker and playlist extraction |
 | `animepahe_dl/hls.py` | HLS parser and parallel AES-128 segment downloader with resume |

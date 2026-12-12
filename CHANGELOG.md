@@ -2,6 +2,20 @@
 
 Newest first. The version number is shown in the sidebar next to the build (commit) the exe was made from.
 
+## 1.3.0 - 2026-12-12
+
+### Added
+- **Batch page and `cli batch`:** give a list of show names (typed, pasted or from a text file) or a folder you
+  already have. Every show is looked up on the selected site (AniList supplies the other-language titles when a
+  name finds nothing), you review the matches, and the episodes are queued as **smaller copies**:
+  *one step below my files*, *smallest available* or *up to 720 / 480 / 360p*, never bigger than the file you have.
+  For a folder the app reads episode numbers and resolutions from the file and folder names and can fetch the
+  episodes you have, only the ones you miss, or everything.
+- Sizes from the play page's download list are used to pick the lightest file; AV1 (smaller, fewer devices) is
+  opt-in.
+- `cli batch --folder D:\Anime --dry-run` shows the plan without downloading; `--yes` skips the question so it
+  can run unattended.
+
 ## 1.2.0 - 2026-10-10
 
 ### Added

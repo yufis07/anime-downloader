@@ -56,6 +56,7 @@ class Source:
     audio: str = "jpn"
     fansub: str = ""
     av1: bool = False
+    size_mb: int = 0  # from the download list on the play page; 0 when it is not known
 
     @property
     def label(self) -> str:
@@ -103,6 +104,20 @@ class _SourceParser(HTMLParser):
         )
 
 
+_DOWNLOAD_LINK = re.compile(
+    r"([^<>\n\u00b7]*?)\s*\u00b7\s*(\d{3,4})p\s*\(\s*(\d+(?:\.\d+)?)\s*(MB|GB)\s*\)((?:(?!</a>).){0,80})", re.I | re.S)
+
+
+def parse_download_sizes(page_html: str) -> dict[tuple[str, int, str], int]:
+    """Sizes from the download list ("SubsPlease \u00b7 720p (91MB)"): {(fansub, resolution, audio): MB}."""
+    sizes: dict[tuple[str, int, str], int] = {}
+    for fansub, resolution, amount, unit, tail in _DOWNLOAD_LINK.findall(html_lib.unescape(page_html)):
+        megabytes = float(amount) * (1024 if unit.upper() == "GB" else 1)
+        audio = "eng" if re.search(r"\beng\b", tail, re.I) else "jpn"
+        sizes[(fansub.strip().lower(), int(resolution), audio)] = max(1, round(megabytes))
+    return sizes
+
+
 def parse_sources(page_html: str) -> list[Source]:
     parser = _SourceParser()
     parser.feed(page_html)
@@ -112,6 +127,12 @@ def parse_sources(page_html: str) -> list[Source]:
         if source.url not in seen:
             seen.add(source.url)
             unique.append(source)
+    sizes = parse_download_sizes(page_html)
+    for source in unique:  # a size only counts when exactly one source matches it (AV1 twins are ambiguous)
+        key = (source.fansub.strip().lower(), source.resolution, source.audio)
+        twins = [s for s in unique if (s.fansub.strip().lower(), s.resolution, s.audio) == key]
+        if key in sizes and len(twins) == 1:
+            source.size_mb = sizes[key]
     return unique
 
 

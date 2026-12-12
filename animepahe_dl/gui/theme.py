@@ -125,6 +125,11 @@ def _stylesheet(t: dict[str, str]) -> str:
     QFrame#panel {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px; }}
     QFrame#queueRow {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 12px; }}
 
+    QTableWidget {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px;
+        gridline-color: {t['border']}; selection-background-color: {t['surface2']}; selection-color: {t['text']}; }}
+    QHeaderView::section {{ background: {t['surface2']}; color: {t['muted']}; border: none; padding: 6px 8px;
+        font-weight: 600; }}
+    QTableWidget::item {{ padding: 4px 6px; }}
     QFrame#updateBanner {{ background: {t['surface2']}; border-bottom: 1px solid {ACCENT}; }}
     QLabel#updateText {{ font-weight: 600; }}
     QLabel#chip {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 10px;
@@ -248,6 +253,10 @@ def _draw(kind: str, painter: QPainter, s: float, color: QColor) -> None:
         painter.drawPath(path)
         painter.drawPolyline(QPolygonF([QPointF(s * 0.36, s * 0.5), QPointF(s * 0.47, s * 0.61),
                                         QPointF(s * 0.66, s * 0.4)]))
+    elif kind == "list":
+        for i, y in enumerate((0.26, 0.5, 0.74)):
+            painter.drawLine(QPointF(s * 0.34, s * y), QPointF(s * 0.86, s * y))
+            painter.drawEllipse(QPointF(s * 0.16, s * y), s * 0.025, s * 0.025)
     elif kind == "bookmark":
         painter.drawPolyline(QPolygonF([QPointF(s * 0.27, s * 0.14), QPointF(s * 0.27, s * 0.88),
                                         QPointF(s * 0.5, s * 0.68), QPointF(s * 0.73, s * 0.88),
